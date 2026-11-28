@@ -1,0 +1,1 @@
+document.getElementById('more').onclick=()=>{const p=document.createElement('p');p.textContent='Understanding grows when we revisit a question with new experience. This paragraph was added after the page loaded.';document.getElementById('dynamic').append(p)};

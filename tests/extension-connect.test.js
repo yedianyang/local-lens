@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {JSDOM} from 'jsdom';
+const read=name=>readFileSync(new URL('../extension/'+name,import.meta.url),'utf8');
+const turn=()=>new Promise(r=>setTimeout(r,0));
+function popup(stored={},responder=async()=>({ok:true,data:{providers:{},oauth:{connected:false}}})){
+ const dom=new JSDOM(read('popup.html'),{url:'chrome-extension://'+'a'.repeat(32)+'/popup.html',runScripts:'outside-only'}),w=dom.window,opened=[],saved=[];
+ w.chrome={runtime:{id:'a'.repeat(32),sendMessage:responder},storage:{local:{get:async()=>stored,set:async value=>saved.push(value)}},tabs:{create:async value=>opened.push(value),query:async()=>[{url:'chrome://newtab/'}]}};
+ w.eval(read('core.js'));w.eval(read('reader-entry.js'));w.eval(read('popup.js'));
+ return{w,opened,saved,form:w.document.querySelector('form')};
+}
+test('pairing credential is optional in the form and does not masquerade as a model API key',async()=>{
+ const p=popup();try{await turn();assert.equal(p.form.elements.serverToken.required,false);assert.match(p.form.elements.provider.textContent,/ChatGPT.*无需 API Key/);assert.match(p.form.elements.provider.textContent,/OpenAI API/);}finally{p.w.close();}
+});
+test('saving without a local pairing credential starts a local consent page rather than demanding a key',async()=>{
+ const p=popup();try{await turn();await p.form.onsubmit({preventDefault(){}});assert.equal(p.opened.length,1);const url=new URL(p.opened[0].url);assert.equal(url.origin,'http://127.0.0.1:47821');assert.equal(url.pathname,'/connect.html');assert.equal(new URLSearchParams(url.hash.slice(1)).get('extension'),'a'.repeat(32));assert.ok(!p.opened[0].url.includes('serverToken'));}finally{p.w.close();}
+});
+test('signed-in ChatGPT can use its model catalog without asking for an API key',async()=>{
+ const p=popup({serverToken:'paired',provider:'chatgpt',model:''},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{},oauth:{connected:true}}}));
+ try{await turn();await turn();assert.equal(p.form.elements.model.value,'account-model');assert.match(p.w.document.querySelector('#provider-status').textContent,/已登录/);assert.match(p.w.document.querySelector('#provider-status').textContent,/无需 API Key/);}finally{p.w.close();}
+});
+test('API-key OpenAI choice offers an explicit switch to the signed-in ChatGPT account',async()=>{
+ const p=popup({serverToken:'paired',provider:'openai',model:'old-api-model'},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{openai:{configured:false}},oauth:{connected:true}}}));
+ try{await turn();await turn();const button=p.w.document.querySelector('#use-chatgpt');assert.ok(button);assert.equal(button.hidden,false);button.click();await turn();await turn();assert.equal(p.form.elements.provider.value,'chatgpt');assert.equal(p.form.elements.model.value,'account-model');}finally{p.w.close();}
+});
+test('changing local server starts fresh consent without carrying the old credential to the new service',async()=>{
+ const p=popup({serverUrl:'http://127.0.0.1:47821',serverToken:'old-paired',provider:'ollama',model:'qwen3:4b'},async message=>({ok:true,data:message.action==='models'?{models:[]}:{providers:{},oauth:{connected:false}}}));
+ try{await turn();await turn();p.form.elements.serverUrl.value='http://127.0.0.1:49999';await p.form.onsubmit({preventDefault(){}});assert.equal(p.opened.length,1);assert.equal(new URL(p.opened[0].url).port,'49999');assert.ok(p.saved.every(s=>!s.serverToken||s.serverToken!=='old-paired'));}finally{p.w.close();}
+});
+test('an unpaired popup does not falsely report that the ChatGPT account is logged out',async()=>{
+ const p=popup({provider:'chatgpt',model:''});
+ try{await turn();const hint=p.w.document.querySelector('#provider-status').textContent;assert.match(hint,/读取已有登录状态/);assert.match(hint,/无需 API Key/);assert.doesNotMatch(hint,/请在本地管理页登录/);}finally{p.w.close();}
+});
+test('opening reader does not wait for an unresponsive paired service connection check',async()=>{
+ let finish,opened=0,closed=false;
+ const p=popup({serverToken:'paired',provider:'ollama',model:'qwen3:4b'},()=>new Promise(resolve=>finish=resolve));
+ const dispose=p.w.close.bind(p.w);p.w.close=()=>{closed=true;};
+ try{
+  p.w.LocalLensEntry.open=async()=>{opened++;return{ok:true};};await turn();
+  p.w.document.querySelector('#open-reader').click();await turn();assert.equal(opened,1);assert.equal(closed,true);
+ }finally{finish?.({ok:false,error:'offline'});await turn();dispose();}
+});
+test('an entry error leaves the popup open with an actionable error',async()=>{
+ const p=popup(),dispose=p.w.close.bind(p.w);let closed=false;p.w.close=()=>{closed=true;};
+ try{await turn();p.w.LocalLensEntry.open=async()=>{throw Error('请刷新普通网页后重试。');};p.w.document.querySelector('#open-reader').click();await turn();assert.equal(closed,false);assert.match(p.w.document.querySelector('#status').textContent,/刷新普通网页/);}finally{dispose();}
+});

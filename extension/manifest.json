@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "106",
+  "name": "Local Lens · 本地阅读助手",
+  "description": "手动开启双语阅读、字幕翻译和本地笔记。",
+  "version": "0.3.1",
+  "permissions": ["storage", "activeTab", "scripting", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*"],
+  "background": {"service_worker": "background.js"},
+  "externally_connectable": {"matches": ["http://127.0.0.1/*", "http://localhost/*", "http://[::1]/*"]},
+  "action": {"default_popup": "popup.html", "default_title": "打开 Local Lens"}
+}
