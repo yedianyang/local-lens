@@ -267,13 +267,16 @@ test('editing the floating question never replaces the captured webpage selectio
 test('delayed translation preserves list and heading-grid child order, live inline nodes and exact restore markup',async()=>{
  let resolve;
  const f=fixture('<ul id="list"><li id="one">Read <a href="/guide">the guide</a> carefully.</li><li id="two">Keep <em>your thoughts</em>.</li></ul><section id="grid" style="display:grid;grid-template-columns:1fr 1fr"><h2 id="heading">A useful heading</h2><p id="copy">A paragraph with <strong>mixed inline markup</strong>.</p></section>',()=>new Promise(r=>resolve=r));
+ // Batches start small, so the answer is cut to the size of each request.
+ const answers=['仔细阅读指南。','保留你的想法。','实用标题','含有行内标记的段落。'];
  try{
   const document=f.w.document,list=document.querySelector('#list'),grid=document.querySelector('#grid');
   const listChildren=Array.from(list.children),gridChildren=Array.from(grid.children),originalMarkup=[list.outerHTML,grid.outerHTML];
   const link=document.querySelector('#one a'),em=document.querySelector('#two em'),strong=document.querySelector('#copy strong');let clicks=0;link.addEventListener('click',event=>{event.preventDefault();clicks++;});
   f.shadow.getElementById('translate').click();
   assert.deepEqual(Array.from(list.children),listChildren);assert.deepEqual(Array.from(grid.children),gridChildren);
-  resolve({ok:true,data:{translations:['仔细阅读指南。','保留你的想法。','实用标题','含有行内标记的段落。']}});await turn();
+  resolve({ok:true,data:{translations:answers.slice(0,3)}});await turn();await turn();
+  resolve({ok:true,data:{translations:answers.slice(3)}});await turn();await turn();
   assert.deepEqual(Array.from(list.children),listChildren,'UL children must stay the original LI elements');
   assert.deepEqual(Array.from(grid.children),gridChildren,'grid must keep its original items and nth-child order');
   assert.equal(document.querySelector('#one a'),link);assert.equal(document.querySelector('#two em'),em);assert.equal(document.querySelector('#copy strong'),strong);

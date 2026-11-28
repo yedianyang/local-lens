@@ -158,8 +158,9 @@ test('blocks in and near the viewport are translated before the rest of the page
     f.translator.start();
     await turn();
     await turn();
-    assert.deepEqual(f.requests[0].texts.slice(0, 5), ['Paragraph 25', 'Paragraph 26', 'Paragraph 27', 'Paragraph 28', 'Paragraph 29']);
-    assert.equal(f.requests[0].texts[5], 'Paragraph 0');
+    const order = f.requests.flatMap(request => request.texts);
+    assert.deepEqual(f.requests[0].texts, ['Paragraph 25', 'Paragraph 26', 'Paragraph 27']);
+    assert.deepEqual(order.slice(0, 6), ['Paragraph 25', 'Paragraph 26', 'Paragraph 27', 'Paragraph 28', 'Paragraph 29', 'Paragraph 0']);
   } finally {
     f.close();
   }
@@ -240,8 +241,10 @@ test('a failed later batch returns to off and removes every inserted translation
     f.translator.start();
     await turn();
     await turn();
-    assert.equal(f.requests.length, 3, 'only the failed batch is requested again');
-    assert.equal(f.requests[2].texts.length, 1);
+    // The first batch (3 texts) is cached; the retry only asks for the 18 that were not translated.
+    const retried = f.requests.slice(2).flatMap(request => request.texts);
+    assert.equal(retried.length, 18, 'only untranslated texts are requested again');
+    assert.ok(!retried.includes('Paragraph 0'));
     assert.ok(f.translationOf('p0'));
   } finally {
     f.close();
@@ -409,6 +412,23 @@ test('line breaks at the edges of code keep their place in the text sent', async
     f.translator.start();
     await wait(20);
     assert.deepEqual(f.sent(), ['\na  b is useful.', 'Also useful: c  d\n']);
+  } finally {
+    f.close();
+  }
+});
+
+test('batches start small near the viewport and grow, so the first translations appear quickly', async () => {
+  const html = Array.from({length: 40}, (_, i) => `<p id="p${i}">Paragraph number ${i} with a few more words to read.</p>`).join('');
+  const f = fixture(html);
+  try {
+    f.translator.start();
+    await wait(50);
+    const sizes = f.requests.map(request => request.texts.length);
+    assert.deepEqual(sizes.slice(0, 4), [3, 6, 12, 19]);
+    assert.equal(sizes.reduce((a, b) => a + b, 0), 40);
+    assert.ok(sizes.every(size => size <= 20));
+    const {growingBatches} = f.w.LocalLensPageTranslator;
+    assert.deepEqual(Array.from(growingBatches(['x'.repeat(23000)]), batch => batch.length), [1]);
   } finally {
     f.close();
   }

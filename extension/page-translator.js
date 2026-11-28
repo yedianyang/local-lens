@@ -57,6 +57,29 @@
     ['ru', /^(русский|俄语|俄文|russian)$/],
   ];
 
+
+  // Batches that start small and grow. A local model can need a minute for 20 paragraphs, so the
+  // first request carries only a few blocks near the viewport and the reader sees text in seconds.
+  // Every batch stays inside the server limits (20 texts, 24000 characters).
+  const BATCH_STEPS = [{count: 3, chars: 1200}, {count: 6, chars: 3000}, {count: 12, chars: 8000}];
+  function growingBatches(texts) {
+    const out = [];
+    let batch = [], size = 0;
+    const limit = () => BATCH_STEPS[out.length] || {count: 20, chars: 24000};
+    for (const text of texts) {
+      const {count, chars} = limit();
+      if (batch.length && (batch.length === count || size + text.length > chars)) {
+        out.push(batch);
+        batch = [];
+        size = 0;
+      }
+      batch.push(text);
+      size += text.length;
+    }
+    if (batch.length) out.push(batch);
+    return out;
+  }
+
   // Settings hold a free-text language name. Returns a BCP 47 tag, or '' when it is unclear.
   function langFor(name) {
     const value = String(name || '').trim().toLowerCase();
@@ -373,7 +396,7 @@
         }
         emit();
         let mismatches = 0;
-        for (const texts of core.batches([...owners.keys()])) {
+        for (const texts of growingBatches([...owners.keys()])) {
           if (!current(run)) break;
           const sentIn = name;
           controller = new AbortController();
@@ -469,5 +492,5 @@
     };
   }
 
-  globalThis.LocalLensPageTranslator = {create, langFor};
+  globalThis.LocalLensPageTranslator = {create, langFor, growingBatches};
 })();
