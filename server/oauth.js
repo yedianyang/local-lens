@@ -60,13 +60,16 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
       throw failure('无法连接 OpenAI，请检查网络后重试。', 502);
     }
   }
-  async function jsonRequest(url, options) {
+  // step names the request in the error, so a failed login says where it stopped. The status and
+  // the OAuth error code (for example invalid_grant) are not secret and make the cause findable.
+  async function jsonRequest(url, options, step) {
     const response = await request(url, options);
     if (!response.ok) {
       let code = null;
       try { code = (await readLimitedJSON(response))?.error; } catch {}
+      const detail = [step, `上游状态 ${response.status}`, typeof code === 'string' && /^[\w.-]{1,64}$/.test(code) ? code : ''].filter(Boolean).join('，');
       // Only the token endpoint's invalid_grant is acted on; callers ignore this flag elsewhere.
-      throw Object.assign(failure('OpenAI 授权请求失败，请重新登录。', 502), {invalidGrant: code === 'invalid_grant'});
+      throw Object.assign(failure(`OpenAI 授权请求失败（${detail}），请重新登录。`, 502), {invalidGrant: code === 'invalid_grant'});
     }
     let result;
     try {
@@ -79,7 +82,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     return result;
   }
   async function discovery() {
-    const config = await jsonRequest(ISSUER + '/.well-known/openid-configuration');
+    const config = await jsonRequest(ISSUER + '/.well-known/openid-configuration', undefined, '读取身份配置');
     if (config.issuer !== ISSUER) throw failure('OpenAI 身份配置无效。', 502);
     for (const key of ['jwks_uri', 'revocation_endpoint']) {
       const endpoint = new URL(config[key]);
@@ -95,7 +98,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
       const claims = JSON.parse(Buffer.from(parts[1], 'base64url'));
       if (header.alg !== 'RS256' || typeof header.kid !== 'string' || header.crit) throw new Error();
       const config = await discovery();
-      const jwks = await jsonRequest(config.jwks_uri);
+      const jwks = await jsonRequest(config.jwks_uri, undefined, '读取签名密钥');
       const jwk = jwks.keys.find(k => k.kid === header.kid && k.kty === 'RSA' && (!k.use || k.use === 'sig') && (!k.alg || k.alg === 'RS256'));
       if (!jwk || !verify('RSA-SHA256', Buffer.from(parts.slice(0, 2).join('.')), createPublicKey({key: jwk, format: 'jwk'}), Buffer.from(parts[2], 'base64url'))) throw new Error();
       const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
@@ -135,7 +138,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
       : '已绑定其他 ChatGPT 账户，不支持切换账户。请使用原账户登录。';
   }
   async function exchange(body) {
-    return jsonRequest(TOKEN_URL, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(body).toString()});
+    return jsonRequest(TOKEN_URL, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(body).toString()}, '换取令牌');
   }
   function status() {
     const saved = record();

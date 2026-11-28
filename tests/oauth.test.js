@@ -494,3 +494,15 @@ test('Responses stream beyond the byte cap still fails', async () => {
   const events = Array.from({length: 10}, () => delta);
   await assert.rejects(streamWith(sse(...events, {type: 'response.completed'})), error => error.status === 502);
 });
+test('a rejected token exchange says which step failed with the upstream status and OAuth error code, never the body text',async()=>{
+  const h=harness();
+  h.setTokenPatch(()=>Response.json({error:'invalid_client',error_description:'secret-access detail'},{status:401}));
+  await assert.rejects(h.login(),error=>{
+    assert.match(error.message,/换取令牌，上游状态 401，invalid_client/);
+    assert.doesNotMatch(error.message,/secret|detail/);
+    return true;
+  });
+  h.setTokenPatch(()=>new Response('<html>blocked</html>',{status:403}));
+  await assert.rejects(h.login(),/换取令牌，上游状态 403）/);
+  assert.equal(h.oauth.status().connected,false);
+});
