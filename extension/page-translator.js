@@ -338,11 +338,13 @@
     // Blocks in or near the viewport first, then the rest in document order.
     function byViewport(entries) {
       const height = innerHeight || 0;
-      const near = entries.map(({el}) => {
+      // 0: on screen, 1: within one screen above or below, 2: the rest. Document order inside each.
+      const rank = entries.map(({el}) => {
         const rect = el.getBoundingClientRect();
-        return rect.bottom >= -height && rect.top <= height * 2;
+        if (rect.bottom >= 0 && rect.top <= height) return 0;
+        return rect.bottom >= -height && rect.top <= height * 2 ? 1 : 2;
       });
-      return [...entries.filter((_, i) => near[i]), ...entries.filter((_, i) => !near[i])];
+      return [0, 1, 2].flatMap(level => entries.filter((_, i) => rank[i] === level));
     }
 
     // Re-checks the group (reads), then inserts every translation (writes).
