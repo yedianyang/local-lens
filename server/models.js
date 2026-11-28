@@ -1,4 +1,4 @@
-import {ServiceError} from './providers.js';
+import {ServiceError} from './errors.js';
 
 const validName = (value, maximum = 300) => typeof value === 'string' && value.trim().length > 0 && value.length <= maximum && !/[\u0000-\u001f\u007f]/.test(value);
 export function modelEntries(items, idKey, nameKey = idKey) {
@@ -16,7 +16,7 @@ export async function fetchModelJSON(url, {fetchImpl = fetch, headers = {}, time
     if (!response.ok) {
       try { await response.body?.cancel(); } catch {}
       throw new ServiceError([401,403].includes(response.status) ? 409 : 502,
-        [401,403].includes(response.status) ? '模型目录授权失败，请检查登录状态或 API key。' : '无法获取模型目录，请稍后重试或手动填写。');
+        [401,403].includes(response.status) ? `模型目录授权失败（上游状态 ${response.status}），请检查登录状态或 API key。` : `无法获取模型目录（上游状态 ${response.status}），请稍后重试或手动填写。`);
     }
     const reader = response.body?.getReader();
     if (!reader) throw new ServiceError(502, '模型目录响应无效。');
@@ -39,6 +39,12 @@ export async function fetchModelJSON(url, {fetchImpl = fetch, headers = {}, time
   } finally { clearTimeout(timer); }
 }
 
+// OpenAI lists every model the key can reach; these families cannot answer chat completions.
+// Judged on the model family only: a fine-tuned ID is ft:<base>:<org>:<custom name>:<id>, and the custom name must not count.
+const nonChatToken = new Set(['embedding', 'tts', 'whisper', 'moderation', 'realtime', 'audio', 'transcribe', 'image', 'davinci', 'babbage', 'sora']);
+const modelFamily = id => id.startsWith('ft:') ? id.split(':')[1] || '' : id;
+const nonChatModel = id => { const family = modelFamily(id).toLowerCase(); return family.startsWith('dall-e') || family.split('-').some(token => nonChatToken.has(token)); };
+
 export async function listModels({provider, config, oauth, fetchImpl, timeoutMs}) {
   if (provider === 'chatgpt') return oauth.models();
   const settings = config.providers[provider] || {};
@@ -46,5 +52,6 @@ export async function listModels({provider, config, oauth, fetchImpl, timeoutMs}
   if (!local && !settings.apiKey) throw new ServiceError(409, '请在管理界面配置此服务的 API key。');
   const url = local ? `${settings.baseUrl || 'http://127.0.0.1:11434'}/api/tags` : provider === 'openai' ? 'https://api.openai.com/v1/models' : 'https://api.deepseek.com/models';
   const result = await fetchModelJSON(url, {fetchImpl, timeoutMs, headers:local ? {} : {Authorization:`Bearer ${settings.apiKey}`}});
-  return modelEntries(local ? result.models : result.data, local ? 'name' : 'id');
+  const models = modelEntries(local ? result.models : result.data, local ? 'name' : 'id');
+  return provider === 'openai' ? models.filter(model => !nonChatModel(model.id)) : models;
 }

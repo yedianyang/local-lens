@@ -11,14 +11,14 @@ function popup(stored={},responder=async()=>({ok:true,data:{providers:{},oauth:{
  return{w,opened,saved,form:w.document.querySelector('form')};
 }
 test('pairing credential is optional in the form and does not masquerade as a model API key',async()=>{
- const p=popup();try{await turn();assert.equal(p.form.elements.serverToken.required,false);assert.match(p.form.elements.provider.textContent,/ChatGPT.*无需 API Key/);assert.match(p.form.elements.provider.textContent,/OpenAI API/);}finally{p.w.close();}
+ const p=popup();try{await turn();assert.equal(p.form.elements.serverToken.required,false);const options=Object.fromEntries(Array.from(p.form.elements.provider.options,option=>[option.value,option.textContent]));assert.match(options.chatgpt,/ChatGPT/);assert.doesNotMatch(options.chatgpt,/API Key/);assert.match(options.openai,/OpenAI API/);}finally{p.w.close();}
 });
 test('saving without a local pairing credential starts a local consent page rather than demanding a key',async()=>{
  const p=popup();try{await turn();await p.form.onsubmit({preventDefault(){}});assert.equal(p.opened.length,1);const url=new URL(p.opened[0].url);assert.equal(url.origin,'http://127.0.0.1:47821');assert.equal(url.pathname,'/connect.html');assert.equal(new URLSearchParams(url.hash.slice(1)).get('extension'),'a'.repeat(32));assert.ok(!p.opened[0].url.includes('serverToken'));}finally{p.w.close();}
 });
 test('signed-in ChatGPT can use its model catalog without asking for an API key',async()=>{
  const p=popup({serverToken:'paired',provider:'chatgpt',model:''},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{},oauth:{connected:true}}}));
- try{await turn();await turn();assert.equal(p.form.elements.model.value,'account-model');assert.match(p.w.document.querySelector('#provider-status').textContent,/已登录/);assert.match(p.w.document.querySelector('#provider-status').textContent,/无需 API Key/);}finally{p.w.close();}
+ try{await turn();await turn();assert.equal(p.form.elements.model.value,'account-model');assert.match(p.w.document.querySelector('#provider-status').textContent,/已登录/);assert.doesNotMatch(p.w.document.querySelector('#provider-status').textContent,/API Key/);}finally{p.w.close();}
 });
 test('API-key OpenAI choice offers an explicit switch to the signed-in ChatGPT account',async()=>{
  const p=popup({serverToken:'paired',provider:'openai',model:'old-api-model'},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{openai:{configured:false}},oauth:{connected:true}}}));
@@ -30,7 +30,7 @@ test('changing local server starts fresh consent without carrying the old creden
 });
 test('an unpaired popup does not falsely report that the ChatGPT account is logged out',async()=>{
  const p=popup({provider:'chatgpt',model:''});
- try{await turn();const hint=p.w.document.querySelector('#provider-status').textContent;assert.match(hint,/读取已有登录状态/);assert.match(hint,/无需 API Key/);assert.doesNotMatch(hint,/请在本地管理页登录/);}finally{p.w.close();}
+ try{await turn();const hint=p.w.document.querySelector('#provider-status').textContent;assert.doesNotMatch(hint,/未登录/);assert.doesNotMatch(hint,/API Key/);assert.doesNotMatch(hint,/请在本地管理页登录/);}finally{p.w.close();}
 });
 test('opening reader does not wait for an unresponsive paired service connection check',async()=>{
  let finish,opened=0,closed=false;
@@ -42,6 +42,6 @@ test('opening reader does not wait for an unresponsive paired service connection
  }finally{finish?.({ok:false,error:'offline'});await turn();dispose();}
 });
 test('an entry error leaves the popup open with an actionable error',async()=>{
- const p=popup(),dispose=p.w.close.bind(p.w);let closed=false;p.w.close=()=>{closed=true;};
+ const p=popup({serverToken:'paired'}),dispose=p.w.close.bind(p.w);let closed=false;p.w.close=()=>{closed=true;};
  try{await turn();p.w.LocalLensEntry.open=async()=>{throw Error('请刷新普通网页后重试。');};p.w.document.querySelector('#open-reader').click();await turn();assert.equal(closed,false);assert.match(p.w.document.querySelector('#status').textContent,/刷新普通网页/);}finally{dispose();}
 });

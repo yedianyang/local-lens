@@ -1,6 +1,80 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Local Lens 设置</title><link rel="stylesheet" href="popup.css"></head><body>
-<header><span class="mark">L</span><div><h1>Local Lens</h1><p>把阅读留在眼前，把想法留在本机。</p></div></header>
-<button id="open-reader" type="button">打开翻译浮窗</button><p>可先打开浮窗，翻译时再连接本机服务。</p>
-<p id="connection-status" role="status">正在检查本机连接…</p><button id="connect" class="secondary">连接本机服务</button>
-<form id="settings"><label>模型服务<select name="provider"><option value="ollama">Ollama · 本机，无需 API Key</option><option value="chatgpt">ChatGPT 登录 · 无需 API Key</option><option value="openai">OpenAI API · 使用 API Key</option><option value="deepseek">DeepSeek API · 使用 API Key</option></select></label><p id="provider-status" role="status"></p><button type="button" id="use-chatgpt" class="secondary" hidden>使用已登录的 ChatGPT</button><label>翻译模型<input name="model" list="models" autocomplete="off" placeholder="连接后自动读取，也可手动填写"></label><datalist id="models"></datalist><button type="button" id="refresh-models" class="secondary">刷新模型列表</button><label>问答模型（留空与翻译模型相同）<input name="askModel" list="models" placeholder="留空与翻译模型相同"></label><label>翻译目标语言<input name="targetLanguage" required></label><details><summary>高级连接设置</summary><label>本地服务地址<input name="serverUrl" type="url" required placeholder="http://127.0.0.1:47821"></label><label>手动连接码（可留空，通常无需填写）<input name="serverToken" type="password" autocomplete="off" placeholder="使用上方连接按钮即可"></label></details><button type="button" id="save-settings" class="secondary">保存设置</button><button type="submit">保存并打开阅读助手</button></form>
-<button id="manage" class="secondary">打开本地管理页／登录账户</button><p id="status" role="status">首次使用只需连接本机服务，无需复制连接码。</p><script src="core.js"></script><script src="reader-entry.js"></script><script src="popup.js"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Local Lens</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="top-bar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>Local Lens</h1></div>
+      <span id="connection-status" class="conn-pill" role="status" data-state="checking"></span>
+    </header>
+
+    <section class="hero-action">
+      <button id="open-reader" class="primary" type="button">翻译此页</button>
+      <div id="active-meta" class="active-meta" aria-live="polite">
+        <span id="active-provider"></span>
+        <span id="active-cloud" class="tag-cloud" hidden>云端</span>
+        <span id="active-model"></span>
+        <span id="active-lang"></span>
+      </div>
+    </section>
+
+    <form id="settings">
+      <details id="settings-drawer">
+        <summary><span>设置</span><span class="chevron" aria-hidden="true"></span></summary>
+        <div class="drawer-body">
+          <div class="field-group">
+            <select name="provider" aria-label="模型服务">
+              <option value="ollama">Ollama（本机）</option>
+              <option value="chatgpt">ChatGPT（云端）</option>
+              <option value="openai">OpenAI API（云端）</option>
+              <option value="deepseek">DeepSeek（云端）</option>
+            </select>
+            <p id="provider-status" class="field-state" role="status"></p>
+            <button type="button" id="use-chatgpt" class="secondary" hidden>改用 ChatGPT</button>
+          </div>
+
+          <div class="field-group">
+            <div class="input-row">
+              <input name="model" list="models" autocomplete="off" aria-label="翻译模型" placeholder="翻译模型">
+              <button type="button" id="refresh-models" class="icon-btn" aria-label="刷新模型列表" title="刷新模型列表">↻</button>
+            </div>
+            <datalist id="models"></datalist>
+            <input name="askModel" list="models" autocomplete="off" aria-label="问答模型" placeholder="问答模型">
+            <input name="targetLanguage" required aria-label="目标语言" placeholder="目标语言">
+          </div>
+
+          <details id="advanced-connection" class="sub-drawer">
+            <summary><span>连接设置</span><span class="chevron" aria-hidden="true"></span></summary>
+            <div class="drawer-body">
+              <div class="field-group">
+                <input name="serverUrl" type="url" required aria-label="本机服务地址" placeholder="http://127.0.0.1:47821">
+                <input name="serverToken" type="password" autocomplete="off" aria-label="手动连接码" placeholder="连接码">
+                <button id="connect" type="button" class="secondary">重新连接</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="form-actions">
+            <button type="button" id="save-settings" class="secondary">保存</button>
+            <button type="submit" class="secondary">保存并打开</button>
+          </div>
+        </div>
+      </details>
+    </form>
+
+    <p id="status" role="status"></p>
+
+    <footer class="popup-foot">
+      <button id="manage" type="button" class="ghost">管理页</button>
+    </footer>
+  </div>
+  <script src="core.js"></script>
+  <script src="reader-entry.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

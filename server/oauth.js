@@ -1,5 +1,5 @@
 import {randomBytes, randomUUID, createHash, createPublicKey, verify} from 'node:crypto';
-import {ServiceError} from './providers.js';
+import {ServiceError} from './errors.js';
 import {fetchModelJSON, modelEntries} from './models.js';
 
 const ISSUER = 'https://auth.openai.com';
@@ -9,9 +9,32 @@ const SCOPE = 'openid profile email offline_access resource.invoke chatgpt.token
 const REQUIRED_SCOPES = ['openid', 'resource.invoke', 'chatgpt.tokens.use.direct'];
 const STATE_LIFETIME = 10 * 60 * 1000;
 const MAX_STREAM_SIZE = 4 * 1024 * 1024;
+const MAX_OUTPUT_LENGTH = 150000;
+const MAX_JSON_SIZE = 256 * 1024;
+const CLOCK_SKEW_SECONDS = 60;
+const DEFAULT_REFRESH_LIFETIME_SECONDS = 300;
+const RETAINED_FIELDS = ['ext_agent_host_id', 'client_id', 'subject', 'email', 'issuer'];
 
 function failure(message, status = 400) {
   return new ServiceError(status, message);
+}
+
+async function readLimitedJSON(response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw failure('OpenAI 授权响应格式无效。', 502);
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_JSON_SIZE) {
+      await reader.cancel().catch(() => {});
+      throw failure('OpenAI 授权响应过大。', 502);
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 // This module has no filesystem or logging access. The application owns private storage.
@@ -39,8 +62,21 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   }
   async function jsonRequest(url, options) {
     const response = await request(url, options);
-    if (!response.ok) throw failure('OpenAI 授权请求失败，请重新登录。', 502);
-    try { return await response.json(); } catch { throw failure('OpenAI 授权响应格式无效。', 502); }
+    if (!response.ok) {
+      let code = null;
+      try { code = (await readLimitedJSON(response))?.error; } catch {}
+      // Only the token endpoint's invalid_grant is acted on; callers ignore this flag elsewhere.
+      throw Object.assign(failure('OpenAI 授权请求失败，请重新登录。', 502), {invalidGrant: code === 'invalid_grant'});
+    }
+    let result;
+    try {
+      result = await readLimitedJSON(response);
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw failure('OpenAI 授权响应格式无效。', 502);
+    }
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw failure('OpenAI 授权响应格式无效。', 502);
+    return result;
   }
   async function discovery() {
     const config = await jsonRequest(ISSUER + '/.well-known/openid-configuration');
@@ -51,7 +87,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     }
     return config;
   }
-  async function validateIdToken(token, clientId, nonce, subject) {
+  async function validateIdToken(token, clientId, nonce) {
     try {
       const parts = token.split('.');
       if (parts.length !== 3) throw new Error();
@@ -64,29 +100,47 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
       if (!jwk || !verify('RSA-SHA256', Buffer.from(parts.slice(0, 2).join('.')), createPublicKey({key: jwk, format: 'jwk'}), Buffer.from(parts[2], 'base64url'))) throw new Error();
       const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
       const seconds = now() / 1000;
-      if (claims.iss !== ISSUER || !audiences.includes(clientId) || (audiences.length > 1 && claims.azp !== clientId) || (claims.azp && claims.azp !== clientId) || !Number.isFinite(claims.exp) || claims.exp <= seconds || (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > seconds)) || typeof claims.sub !== 'string' || !claims.sub || (nonce && claims.nonce !== nonce) || (subject && claims.sub !== subject)) throw new Error();
+      if (claims.iss !== ISSUER || !audiences.includes(clientId) || (audiences.length > 1 && claims.azp !== clientId) || (claims.azp && claims.azp !== clientId)) throw new Error();
+      if (!Number.isFinite(claims.exp) || claims.exp <= seconds - CLOCK_SKEW_SECONDS) throw new Error();
+      if (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > seconds + CLOCK_SKEW_SECONDS)) throw new Error();
+      if (typeof claims.sub !== 'string' || !claims.sub || (nonce && claims.nonce !== nonce)) throw new Error();
       return claims;
     } catch {
       throw failure('ChatGPT 身份验证失败，请重新登录。');
     }
   }
-  function tokenRecord(tokens, previous, identity) {
-    const scopes = typeof tokens.scope === 'string' ? tokens.scope.split(/\s+/).filter(Boolean) : [];
-    if (typeof tokens.access_token !== 'string' || !tokens.access_token || typeof tokens.refresh_token !== 'string' || !tokens.refresh_token || tokens.token_type?.toLowerCase() !== 'bearer' || !Number.isFinite(tokens.expires_in) || tokens.expires_in <= 0) {
+  // Pass the saved record when refreshing: RFC 6749 section 6 lets a refresh response omit
+  // refresh_token, scope and expires_in. A first login must return all of them.
+  function tokenFields(tokens, previous = null) {
+    const omitted = field => previous !== null && tokens[field] === undefined;
+    const refreshToken = omitted('refresh_token') ? previous.refresh_token : tokens.refresh_token;
+    const lifetime = omitted('expires_in') ? DEFAULT_REFRESH_LIFETIME_SECONDS : tokens.expires_in;
+    const scopes = omitted('scope') ? previous.scopes
+      : typeof tokens.scope === 'string' ? tokens.scope.split(/\s+/).filter(Boolean) : [];
+    if (typeof tokens.access_token !== 'string' || !tokens.access_token || typeof refreshToken !== 'string' || !refreshToken
+      || typeof tokens.token_type !== 'string' || tokens.token_type.toLowerCase() !== 'bearer' || !Number.isFinite(lifetime) || lifetime <= 0) {
       throw failure('OpenAI 凭据响应不完整，请重新登录。');
     }
-    if (!REQUIRED_SCOPES.every(scope => scopes.includes(scope))) throw failure('尚未授权使用 ChatGPT 套餐，请重新登录并允许套餐使用。');
-    return {...previous, subject: identity.sub, email: typeof identity.email === 'string' ? identity.email : previous.email,
-      issuer: ISSUER, access_token: tokens.access_token, refresh_token: tokens.refresh_token,
-      id_token: tokens.id_token || previous.id_token, token_type: 'Bearer', scopes,
-      expires_at: now() + tokens.expires_in * 1000};
+    if (!Array.isArray(scopes) || !REQUIRED_SCOPES.every(scope => scopes.includes(scope))) throw failure('尚未授权使用 ChatGPT 套餐，请重新登录并允许套餐使用。');
+    return {access_token: tokens.access_token, refresh_token: refreshToken, token_type: 'Bearer', scopes, expires_at: now() + lifetime * 1000};
+  }
+  // Keep the client registration and the bound account so a later sign-in reuses them.
+  function clearTokens() {
+    const saved = record();
+    store.setOAuth(Object.fromEntries(RETAINED_FIELDS.filter(k => saved[k]).map(k => [k, saved[k]])));
+  }
+  function boundAccountMessage() {
+    const email = record().email;
+    return email ? `已绑定 ChatGPT 账户 ${email}，不支持切换账户。请使用该账户登录。`
+      : '已绑定其他 ChatGPT 账户，不支持切换账户。请使用原账户登录。';
   }
   async function exchange(body) {
     return jsonRequest(TOKEN_URL, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(body).toString()});
   }
   function status() {
     const saved = record();
-    return {connected: Boolean(saved.access_token && saved.refresh_token), email: saved.email || null};
+    // A refresh token alone counts as connected: the next request obtains a usable access token.
+    return {connected: Boolean(saved.refresh_token), email: saved.email || null};
   }
   async function start() {
     attemptGeneration++;
@@ -117,10 +171,13 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     const clientId = query.client_id || attempt.clientId;
     if (typeof clientId !== 'string' || !clientId || clientId === 'dynamic_agent_client' || (attempt.clientId && clientId !== attempt.clientId) || typeof query.code !== 'string' || !query.code) throw failure('ChatGPT 注册回调不完整或客户端不匹配。');
     const tokens = await exchange({grant_type: 'authorization_code', client_id: clientId, code: query.code, code_verifier: attempt.verifier, redirect_uri: redirectUri, resource: RESOURCE});
-    const identity = await validateIdToken(tokens.id_token, clientId, attempt.nonce, attempt.subject);
+    const identity = await validateIdToken(tokens.id_token, clientId, attempt.nonce);
     if (attempt.version !== attemptGeneration) throw failure('登录尝试已改变，请重试。', 409);
-    const connected = tokenRecord(tokens, {...record(), client_id: clientId}, identity);
-    store.setOAuth(connected);
+    if (attempt.subject && identity.sub !== attempt.subject) throw failure(boundAccountMessage(), 409);
+    const fields = tokenFields(tokens);
+    const saved = record();
+    store.setOAuth({...saved, client_id: clientId, subject: identity.sub, email: typeof identity.email === 'string' ? identity.email : saved.email,
+      issuer: ISSUER, id_token: tokens.id_token, ...fields});
     generation++;
     refreshPromise = null;
     sessionController.abort();
@@ -129,23 +186,63 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   }
   async function refresh(version) {
     const saved = record();
-    const tokens = await exchange({grant_type: 'refresh_token', client_id: saved.client_id, refresh_token: saved.refresh_token, resource: RESOURCE});
-    const identity = tokens.id_token ? await validateIdToken(tokens.id_token, saved.client_id, null, saved.subject) : {sub: saved.subject};
+    let tokens;
+    try {
+      tokens = await exchange({grant_type: 'refresh_token', client_id: saved.client_id, refresh_token: saved.refresh_token, resource: RESOURCE});
+    } catch (error) {
+      if (!error.invalidGrant) throw error;
+      assertCurrent(version);
+      if (record().refresh_token === saved.refresh_token) clearTokens();
+      throw failure('ChatGPT 登录已失效，请重新登录。', 401);
+    }
+    // No await between this check and the writes below, so logout or a new login cannot be overwritten.
     assertCurrent(version);
-    const renewed = tokenRecord(tokens, saved, identity);
-    store.setOAuth(renewed);
-    return renewed.access_token;
+    const fields = tokenFields(tokens, saved);
+    // A present but invalid id_token (null, empty, wrong type) is not the same as an omitted one.
+    if (!Object.hasOwn(tokens, 'id_token')) {
+      store.setOAuth({...record(), ...fields});
+      return fields.access_token;
+    }
+    // Save the rotated refresh token before verifying the ID token. The new access token is
+    // not saved until verification succeeds, so the next request refreshes again.
+    const {access_token, expires_at, ...withoutAccess} = record();
+    store.setOAuth({...withoutAccess, refresh_token: fields.refresh_token});
+    let identity;
+    try {
+      identity = await validateIdToken(tokens.id_token, saved.client_id, null);
+    } catch {
+      assertCurrent(version);
+      throw failure('无法验证 ChatGPT 身份，请稍后重试。', 502);
+    }
+    assertCurrent(version);
+    if (saved.subject && identity.sub !== saved.subject) {
+      clearTokens();
+      throw failure('ChatGPT 返回的账户与已绑定的账户不一致，已清除本机登录，请重新登录。', 401);
+    }
+    const current = record();
+    store.setOAuth({...current, ...fields, subject: identity.sub, id_token: tokens.id_token,
+      email: typeof identity.email === 'string' ? identity.email : current.email});
+    return fields.access_token;
   }
-  async function getAccessToken() {
+  function abortError(signal) {
+    return signal.reason instanceof Error ? signal.reason : Object.assign(new Error('请求已取消。'), {name: 'AbortError'});
+  }
+  async function getAccessToken(signal) {
+    if (signal?.aborted) throw abortError(signal);
     const saved = record();
-    if (!saved.access_token || !saved.refresh_token) throw failure('请先使用 Continue with ChatGPT 登录。', 401);
-    if (saved.expires_at > now() + 60000) return saved.access_token;
+    if (!saved.refresh_token) throw failure('请先使用 Continue with ChatGPT 登录。', 401);
+    if (saved.access_token && saved.expires_at > now() + 60000) return saved.access_token;
     if (!refreshPromise) {
       const promise = refresh(generation);
       refreshPromise = promise;
       promise.finally(() => { if (refreshPromise === promise) refreshPromise = null; }).catch(() => {});
     }
-    return refreshPromise;
+    if (!signal) return refreshPromise;
+    // The shared refresh keeps running when this caller aborts; only this caller stops waiting.
+    const shared = refreshPromise;
+    let onAbort;
+    const aborted = new Promise((_, reject) => { onAbort = () => reject(abortError(signal)); signal.addEventListener('abort', onAbort, {once: true}); });
+    try { return await Promise.race([shared, aborted]); } finally { signal.removeEventListener('abort', onAbort); aborted.catch(() => {}); }
   }
   async function logout() {
     generation++;
@@ -156,8 +253,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     sessionController = new AbortController();
     const saved = record();
     // Remove local credentials before network I/O so concurrent requests cannot resume.
-    const retained = Object.fromEntries(['ext_agent_host_id', 'client_id', 'subject', 'email', 'issuer'].filter(k => saved[k]).map(k => [k, saved[k]]));
-    store.setOAuth(retained);
+    clearTokens();
     let revoked = !saved.refresh_token;
     if (saved.refresh_token) {
       try {
@@ -179,13 +275,21 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   }
   async function complete({model, messages, json, signal}) {
     const version = generation;
-    const token = await getAccessToken();
+    const token = await getAccessToken(signal);
     assertCurrent(version);
+    if (signal?.aborted) throw abortError(signal);
     const response = await request(RESOURCE + '/responses', {method: 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : undefined,
       headers: {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'},
       body: JSON.stringify({model, input: messages.map(m => ({role: m.role === 'system' ? 'developer' : m.role, content: m.content})), store: false, stream: true,
         ...(json ? {text: {format: {type: 'json_object'}}} : {})})});
-    if (!response.ok || !response.body) throw failure('ChatGPT 请求失败，请检查登录状态、套餐额度及模型。', 502);
+    if (!response.ok) {
+      try { await response.body?.cancel(); } catch {}
+      const code = response.status;
+      const error = code === 429 ? failure('ChatGPT 套餐额度已用完或请求过于频繁（上游状态 429），请稍后重试。', 429)
+        : failure(`ChatGPT 请求失败（上游状态 ${code}），请检查登录状态、套餐额度及模型。`, code === 401 || code === 403 ? 409 : 502);
+      throw Object.assign(error, {upstreamStatus: code});
+    }
+    if (!response.body) throw failure('ChatGPT 请求失败，请检查登录状态、套餐额度及模型。', 502);
     let buffer = '', output = '', completed = false, size = 0;
     const decoder = new TextDecoder();
     try {
@@ -199,8 +303,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
           const data = block.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
           if (!data || data === '[DONE]') continue;
           const event = JSON.parse(data);
-          if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') output += event.delta;
-          if (output.length > 150000) throw failure('ChatGPT 响应过大。', 502);
+          if (event.type === 'response.output_text.delta' && typeof event.delta === 'string' && output.length < MAX_OUTPUT_LENGTH) output = (output + event.delta).slice(0, MAX_OUTPUT_LENGTH);
           if (['response.failed', 'response.incomplete', 'error'].includes(event.type)) throw failure('ChatGPT 未完成请求，请检查套餐额度或重试。', 502);
           if (event.type === 'response.completed') completed = true;
         }

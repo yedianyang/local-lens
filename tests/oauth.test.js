@@ -11,30 +11,42 @@ function jwt(claims) {
   const data = [Buffer.from(JSON.stringify({alg:'RS256',kid:'test'})).toString('base64url'), Buffer.from(JSON.stringify(claims)).toString('base64url')].join('.');
   return data + '.' + sign('RSA-SHA256', Buffer.from(data), privateKey).toString('base64url');
 }
-function harness() {
+function harness({timeoutMs} = {}) {
   let value = null, time = Date.now(), claims = {}, scopes = scope, refreshCalls = 0;
   const calls = [];
-  let auth, tokenGate;
+  let auth, tokenGate, jwksGate, tokenPatch = null, jwksMode = null;
   const store = {getOAuth:()=>structuredClone(value), setOAuth:v=>{value=structuredClone(v);}};
   const fetchImpl = async (url, opts={}) => {
     calls.push({url:String(url),opts});
     if (String(url).endsWith('openid-configuration')) return Response.json({issuer,jwks_uri:issuer+'/.well-known/jwks.json',revocation_endpoint:issuer+'/api/accounts/oauth/revoke'});
-    if (String(url).endsWith('jwks.json')) return Response.json({keys:[jwk]});
+    if (String(url).endsWith('jwks.json')) {
+      if (jwksGate) await jwksGate;
+      if (jwksMode === 'fail') throw new Error('network');
+      if (jwksMode === 'hang') return new Promise((resolve, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)));
+      return Response.json({keys:[jwk]});
+    }
     if (String(url).endsWith('/oauth/revoke')) return new Response(null,{status:200});
     if (String(url).endsWith('/oauth/token')) {
       const nonce=auth?.searchParams.get('nonce');
       if(tokenGate) await tokenGate;
       const body = new URLSearchParams(opts.body);
       if(body.get('grant_type')==='refresh_token') { refreshCalls++; await new Promise(r=>setTimeout(r,5)); }
-      return Response.json({access_token:'secret-access',refresh_token:'secret-refresh-'+refreshCalls,token_type:'Bearer',expires_in:3600,scope:scopes,
-        id_token:jwt({iss:issuer,aud:'oaiapp_test',sub:'subject',exp:Math.floor(time/1000)+3600,nonce,...claims})});
+      const tokens = {access_token:'secret-access',refresh_token:'secret-refresh-'+refreshCalls,token_type:'Bearer',expires_in:3600,scope:scopes,
+        id_token:jwt({iss:issuer,aud:'oaiapp_test',sub:'subject',exp:Math.floor(time/1000)+3600,nonce,...claims})};
+      if (tokenPatch) {
+        const patched = tokenPatch(tokens, body);
+        if (patched instanceof Response) return patched;
+      }
+      return Response.json(tokens);
     }
     if (String(url).endsWith('/responses')) return new Response('data: '+JSON.stringify({type:'response.output_text.delta',delta:'hello'})+'\n\ndata: '+JSON.stringify({type:'response.completed'})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
     throw new Error('Unexpected request');
   };
-  const oauth=createOAuth({store,fetchImpl,now:()=>time});
+  const oauth=createOAuth({store,fetchImpl,now:()=>time,...(timeoutMs ? {timeoutMs} : {})});
   return {oauth,store,calls,fetchImpl,setClaims:v=>{claims=v},setScopes:v=>{scopes=v},advance:ms=>{time+=ms},
+    setTokenPatch:v=>{tokenPatch=v},setJwks:v=>{jwksMode=v},get time(){return time;},
     holdTokens(){let release;tokenGate=new Promise(r=>{release=r});return ()=>{tokenGate=null;release()};},
+    holdJwks(){let release;jwksGate=new Promise(r=>{release=r});return ()=>{jwksGate=null;release()};},
     async start(){auth=new URL((await oauth.start()).url);return auth;},
     async login(){const url=await this.start();return oauth.handleCallback({state:url.searchParams.get('state'),code:'code',client_id:'oaiapp_test'});},
     get refreshCalls(){return refreshCalls;}};
@@ -181,4 +193,304 @@ test('OAuth model catalog rejects malformed top-level JSON',async()=>{
   const h=harness();await h.login();
   const oauth=createOAuth({store:h.store,fetchImpl:async()=>Response.json(null)});
   await assert.rejects(oauth.models(),error=>error.status===502);
+});
+
+function refreshBodies(h) {
+  return h.calls
+    .filter(c => c.url.endsWith('/oauth/token'))
+    .map(c => new URLSearchParams(c.opts.body))
+    .filter(body => body.get('grant_type') === 'refresh_token');
+}
+function retainedOnly(saved) {
+  assert.equal(saved.access_token, undefined);
+  assert.equal(saved.refresh_token, undefined);
+  assert.equal(saved.id_token, undefined);
+  assert.equal(saved.client_id, 'oaiapp_test');
+  assert.match(saved.ext_agent_host_id, /^urn:uuid:/);
+  assert.equal(saved.subject, 'subject');
+}
+
+for (const mode of ['fail', 'hang']) {
+  test('refresh keeps the rotated refresh token when ID token verification cannot finish: ' + mode, async () => {
+    const h = harness({timeoutMs: 50});
+    await h.login();
+    h.advance(3600000);
+    h.setJwks(mode);
+    await assert.rejects(h.oauth.getAccessToken(), /身份/);
+    const saved = h.store.getOAuth();
+    assert.equal(saved.refresh_token, 'secret-refresh-1');
+    assert.equal(saved.access_token, undefined);
+    assert.equal(h.oauth.status().connected, true);
+    await assert.rejects(h.oauth.complete({model: 'example', messages: []}), /身份/);
+    assert.equal(h.calls.some(c => c.url.endsWith('/responses')), false);
+    h.setJwks(null);
+    assert.equal(await h.oauth.complete({model: 'example', messages: []}), 'hello');
+    const bodies = refreshBodies(h);
+    assert.equal(bodies.at(-1).get('refresh_token'), 'secret-refresh-2');
+    assert.equal(bodies.at(-2).get('refresh_token'), 'secret-refresh-1');
+    assert.equal(h.store.getOAuth().refresh_token, 'secret-refresh-3');
+  });
+}
+test('refresh with a verified different account clears local tokens and keeps the registration', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  h.setClaims({sub: 'another-person'});
+  await assert.rejects(h.oauth.getAccessToken(), error => error.status === 401 && /账户/.test(error.message));
+  retainedOnly(h.store.getOAuth());
+  assert.equal(h.oauth.status().connected, false);
+});
+test('logout during an unverifiable refresh cannot restore the rotated token', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  h.setJwks('fail');
+  const release = h.holdTokens();
+  const refreshing = h.oauth.getAccessToken();
+  await h.oauth.logout();
+  release();
+  await assert.rejects(refreshing);
+  assert.equal(h.store.getOAuth().refresh_token, undefined);
+  assert.equal(h.oauth.status().connected, false);
+});
+test('refresh without refresh_token, scope and expires_in keeps the old values and expires in 300 seconds', async () => {
+  const h = harness();
+  await h.login();
+  const before = h.store.getOAuth();
+  h.advance(3600000);
+  h.setTokenPatch((tokens, body) => {
+    if (body.get('grant_type') !== 'refresh_token') return;
+    delete tokens.refresh_token;
+    delete tokens.scope;
+    delete tokens.expires_in;
+  });
+  assert.equal(await h.oauth.getAccessToken(), 'secret-access');
+  const saved = h.store.getOAuth();
+  assert.equal(saved.refresh_token, 'secret-refresh-0');
+  assert.deepEqual(saved.scopes, before.scopes);
+  assert.equal(saved.expires_at, h.time + 300000);
+});
+test('refresh still rejects present but invalid optional fields', async () => {
+  for (const patch of [{expires_in: 0}, {expires_in: 'soon'}, {refresh_token: ''}, {scope: 'openid'}]) {
+    const h = harness();
+    await h.login();
+    h.advance(3600000);
+    h.setTokenPatch((tokens, body) => {
+      if (body.get('grant_type') === 'refresh_token') Object.assign(tokens, patch);
+    });
+    await assert.rejects(h.oauth.getAccessToken());
+    assert.equal(h.store.getOAuth().refresh_token, 'secret-refresh-0');
+  }
+});
+test('first login still requires refresh_token, scope and expires_in', async () => {
+  for (const field of ['refresh_token', 'scope', 'expires_in']) {
+    const h = harness();
+    h.setTokenPatch(tokens => { delete tokens[field]; });
+    await assert.rejects(h.login());
+    assert.equal(h.oauth.status().connected, false);
+  }
+});
+test('ID token exp and nbf allow 60 seconds of clock skew', async () => {
+  for (const [offset, ok] of [[-30, true], [-90, false]]) {
+    const h = harness();
+    h.setClaims({exp: Math.floor(h.time / 1000) + offset});
+    if (ok) await h.login(); else await assert.rejects(h.login());
+    assert.equal(h.oauth.status().connected, ok);
+  }
+  for (const [offset, ok] of [[30, true], [90, false]]) {
+    const h = harness();
+    h.setClaims({nbf: Math.floor(h.time / 1000) + offset});
+    if (ok) await h.login(); else await assert.rejects(h.login());
+    assert.equal(h.oauth.status().connected, ok);
+  }
+});
+test('refresh invalid_grant clears tokens, keeps the registration and asks to sign in again', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  h.setTokenPatch(() => Response.json({error: 'invalid_grant', error_description: 'secret'}, {status: 400}));
+  await assert.rejects(h.oauth.getAccessToken(), error => error.status === 401 && /重新登录/.test(error.message) && !error.message.includes('secret'));
+  retainedOnly(h.store.getOAuth());
+  assert.equal(h.oauth.status().connected, false);
+  await assert.rejects(h.oauth.getAccessToken(), error => error.status === 401);
+});
+test('other refresh failures keep the saved tokens', async () => {
+  for (const response of [() => Response.json({error: 'server_error'}, {status: 500}), () => Response.json({error: 'invalid_request'}, {status: 400})]) {
+    const h = harness();
+    await h.login();
+    h.advance(3600000);
+    h.setTokenPatch(response);
+    await assert.rejects(h.oauth.getAccessToken());
+    assert.equal(h.store.getOAuth().refresh_token, 'secret-refresh-0');
+    assert.equal(h.oauth.status().connected, true);
+  }
+});
+test('invalid_grant on a code exchange does not clear the current session', async () => {
+  const h = harness();
+  await h.login();
+  h.setTokenPatch(() => Response.json({error: 'invalid_grant'}, {status: 400}));
+  await assert.rejects(h.login());
+  assert.equal(h.store.getOAuth().refresh_token, 'secret-refresh-0');
+  assert.equal(h.oauth.status().connected, true);
+});
+test('a stale refresh invalid_grant cannot clear a newer login', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  h.setTokenPatch((tokens, body) => {
+    if (body.get('grant_type') === 'refresh_token') return Response.json({error: 'invalid_grant'}, {status: 400});
+  });
+  const release = h.holdTokens();
+  const refreshing = h.oauth.getAccessToken();
+  const signingIn = h.login();
+  release();
+  await signingIn;
+  await assert.rejects(refreshing, error => error.status === 409);
+  assert.equal(h.oauth.status().connected, true);
+  assert.ok(h.store.getOAuth().refresh_token);
+});
+test('switching account names the bound account and says switching is not supported', async () => {
+  const h = harness();
+  h.setClaims({email: 'bound@example.com'});
+  await h.login();
+  h.setClaims({sub: 'another-person', email: 'other@example.com'});
+  await assert.rejects(h.login(), error => /bound@example\.com/.test(error.message) && /不支持切换/.test(error.message) && !error.message.includes('other@example.com'));
+  assert.equal(h.store.getOAuth().subject, 'subject');
+  assert.equal(h.oauth.status().connected, true);
+});
+test('switching account without a saved email still explains the binding', async () => {
+  const h = harness();
+  await h.login();
+  await h.oauth.logout();
+  h.setClaims({sub: 'another-person'});
+  await assert.rejects(h.login(), /不支持切换/);
+  assert.equal(h.oauth.status().connected, false);
+});
+test('discovery, JWKS and token responses have a size limit', async () => {
+  const padding = 'x'.repeat(300000);
+  for (const target of ['openid-configuration', 'jwks.json', '/oauth/token']) {
+    const h = harness();
+    const oauth = createOAuth({store: h.store, fetchImpl: async (url, opts) => {
+      const response = await h.fetchImpl(url, opts);
+      if (!String(url).endsWith(target)) return response;
+      return Response.json({...await response.json(), padding});
+    }});
+    const auth = new URL((await oauth.start()).url);
+    h.setClaims({nonce: auth.searchParams.get('nonce')});
+    // The padded bodies are valid JSON, so only the size limit can reject them.
+    await assert.rejects(oauth.handleCallback({state: auth.searchParams.get('state'), code: 'x', client_id: 'oaiapp_test'}));
+    assert.equal(oauth.status().connected, false);
+  }
+});
+test('logout while a refreshed ID token is being verified revokes the rotated token and keeps it cleared', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  const release = h.holdJwks();
+  const refreshing = h.oauth.getAccessToken();
+  while (h.store.getOAuth().refresh_token !== 'secret-refresh-1') await new Promise(resolve => setImmediate(resolve));
+  await h.oauth.logout();
+  release();
+  await assert.rejects(refreshing, error => error.status === 409);
+  assert.equal(h.store.getOAuth().refresh_token, undefined);
+  assert.equal(h.oauth.status().connected, false);
+  const revoke = h.calls.find(c => c.url.endsWith('/oauth/revoke'));
+  assert.equal(new URLSearchParams(revoke.opts.body).get('token'), 'secret-refresh-1');
+});
+test('refresh without an ID token saves the new tokens directly', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  h.setTokenPatch((tokens, body) => {
+    if (body.get('grant_type') === 'refresh_token') delete tokens.id_token;
+  });
+  assert.equal(await h.oauth.getAccessToken(), 'secret-access');
+  const saved = h.store.getOAuth();
+  assert.equal(saved.refresh_token, 'secret-refresh-1');
+  assert.equal(saved.expires_at, h.time + 3600000);
+  assert.equal(saved.subject, 'subject');
+});
+
+for (const bad of [null, '', false]) {
+  test('refresh with invalid id_token ' + JSON.stringify(bad) + ' is not usable', async () => {
+    const h = harness();
+    await h.login();
+    h.advance(3600000);
+    h.setTokenPatch((tokens, body) => { if (body.get('grant_type') === 'refresh_token') tokens.id_token = bad; });
+    await assert.rejects(h.oauth.complete({model: 'example', messages: []}), /身份/);
+    const saved = h.store.getOAuth();
+    assert.equal(saved.access_token, undefined);
+    assert.equal(saved.refresh_token, 'secret-refresh-1');
+    assert.equal(h.calls.some(c => c.url.endsWith('/responses')), false);
+  });
+}
+
+test('complete aborted before refresh does not call Responses', async () => {
+  const h = harness();
+  await h.login();
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(h.oauth.complete({model: 'example', messages: [], signal: controller.signal}), error => error.name === 'AbortError');
+  assert.equal(h.calls.some(c => c.url.endsWith('/responses')), false);
+});
+
+test('complete aborted during shared refresh returns at once, skips Responses, and the refresh still finishes', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600000);
+  const release = h.holdTokens();
+  const controller = new AbortController();
+  const first = h.oauth.complete({model: 'example', messages: [], signal: controller.signal});
+  const second = h.oauth.getAccessToken();
+  await new Promise(r => setTimeout(r, 10));
+  controller.abort();
+  await assert.rejects(first, error => error.name === 'AbortError');
+  release();
+  assert.equal(await second, 'secret-access');
+  assert.equal(h.refreshCalls, 1);
+  assert.equal(h.store.getOAuth().refresh_token, 'secret-refresh-1');
+  assert.equal(h.calls.some(c => c.url.endsWith('/responses')), false);
+});
+
+test('Responses fetch is aborted by the caller signal', async () => {
+  const h = harness();
+  await h.login();
+  const controller = new AbortController();
+  const oauth = createOAuth({store: h.store, fetchImpl: (url, opts) => String(url).endsWith('/responses')
+    ? new Promise((resolve, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)))
+    : h.fetchImpl(url, opts)});
+  const pending = oauth.complete({model: 'example', messages: [], signal: controller.signal});
+  await new Promise(r => setTimeout(r, 10));
+  controller.abort();
+  await assert.rejects(pending);
+});
+
+for (const [status, pattern] of [[429, /(额度|频率).*429/], [500, /500/], [401, /401/]]) {
+  test('Responses non-2xx reports the upstream status ' + status, async () => {
+    const h = harness();
+    await h.login();
+    const oauth = createOAuth({store: h.store, fetchImpl: async (url, opts) => String(url).endsWith('/responses') ? new Response('{}', {status}) : h.fetchImpl(url, opts)});
+    await assert.rejects(oauth.complete({model: 'example', messages: []}), error => pattern.test(error.message) && error.upstreamStatus === status);
+  });
+}
+
+function sse(...events) { return events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''); }
+async function streamWith(body) {
+  const h = harness();
+  await h.login();
+  const oauth = createOAuth({store: h.store, fetchImpl: async (url, opts) => String(url).endsWith('/responses') ? new Response(body, {headers: {'Content-Type': 'text/event-stream'}}) : h.fetchImpl(url, opts)});
+  return oauth.complete({model: 'example', messages: []});
+}
+
+test('Responses stream longer than 150000 characters is truncated, not rejected', async () => {
+  const chunk = 'a'.repeat(50000);
+  const delta = {type: 'response.output_text.delta', delta: chunk};
+  const output = await streamWith(sse(delta, delta, delta, delta, {type: 'response.completed'}));
+  assert.equal(output.length, 150000);
+});
+
+test('Responses stream beyond the byte cap still fails', async () => {
+  const delta = {type: 'response.output_text.delta', delta: 'b'.repeat(500000)};
+  const events = Array.from({length: 10}, () => delta);
+  await assert.rejects(streamWith(sse(...events, {type: 'response.completed'})), error => error.status === 502);
 });

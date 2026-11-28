@@ -8,19 +8,14 @@
   <script src="/connect.js" defer></script>
 </head>
 <body>
-  <main>
-    <section class="intro">
-      <p class="eyebrow">LOCAL LENS</p>
-      <h1>连接浏览器扩展</h1>
-      <p>此操作只连接本机服务，无需填写 API key，也不会登录 ChatGPT。</p>
-    </section>
-    <section class="card guide">
-      <h2>允许扩展访问本机服务</h2>
-      <p>连接后，扩展可以提交你手动选择的网页文字，并使用本机配置的模型和笔记。请仅连接你安装的 Local Lens 扩展。</p>
-      <p>目标扩展：<code id="extension-id"></code></p>
-      <button id="connect" class="primary" type="button">确认连接此扩展</button>
-      <p id="status" role="status" aria-live="polite">点击确认后才会发送本机连接凭据。</p>
-      <a href="/">返回管理界面</a>
+  <main class="connect-page">
+    <section class="connect-panel" data-state="idle" aria-labelledby="connect-title">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 26 26"><path d="M10.5 15.5l5-5"/><path d="M12 7.5l1.8-1.8a4.2 4.2 0 0 1 6 6L18 13.5"/><path d="M14 18.5l-1.8 1.8a4.2 4.2 0 0 1-6-6L8 12.5"/></svg></span>
+      <h1 id="connect-title" class="sr-only">连接扩展</h1>
+      <code id="extension-id" aria-label="扩展 ID"></code>
+      <button id="connect" class="primary" type="button">连接此扩展</button>
+      <p id="status" role="status" aria-live="polite"></p>
+      <a href="/">管理页</a>
     </section>
   </main>
 </body>
