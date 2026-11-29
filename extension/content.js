@@ -242,7 +242,6 @@
     }
   }
   const fail = key => Error(TEXT[key]);
-  const cancelledError = () => Object.assign(Error(TEXT.cancelled), {cancelled: true});
   const report = error => {
     if (error?.cancelled) return;
     say('error', error?.message || String(error));
@@ -266,50 +265,9 @@
   };
   const pageKey = () => keyOf(location.href);
 
-  // Requests to the background. translate and ask carry a requestId so they can be cancelled.
-  let requestCount = 0;
-  function sendCancel(requestId) {
-    try {
-      Promise.resolve(chrome.runtime.sendMessage({action: 'cancel', requestId})).catch(() => {});
-    } catch {
-      // The background may be gone. Nothing to cancel then.
-    }
-  }
-  async function rpc(message, signal) {
-    if (signal?.aborted) throw cancelledError();
-    const cancellable = message.action === 'translate' || message.action === 'ask';
-    const requestId = cancellable ? `lens-${Date.now().toString(36)}-${++requestCount}` : '';
-    const request = Promise.resolve(chrome.runtime.sendMessage(cancellable ? {...message, requestId} : message));
-    if (!signal) return unwrap(await request);
-    let onAbort;
-    const aborted = new Promise((_, reject) => {
-      onAbort = () => {
-        sendCancel(requestId);
-        reject(cancelledError());
-      };
-      signal.addEventListener('abort', onAbort, {once: true});
-    });
-    try {
-      return unwrap(await Promise.race([request, aborted]));
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
-  }
-  // Whether the last error with this message needed a new pairing. Each error keeps its own mark,
-  // so a batch that succeeds or fails later cannot change what another error shows.
-  const reconnectByMessage = new Map();
-  const needsReconnect = message => reconnectByMessage.get(message) === true;
-  function unwrap(result) {
-    if (result?.cancelled) throw cancelledError();
-    if (!result?.ok) {
-      const error = Object.assign(Error(result?.error || (result?.reconnect ? TEXT.reconnect : TEXT.disconnected)), {reconnect: Boolean(result?.reconnect)});
-      reconnectByMessage.set(error.message, error.reconnect);
-      throw error;
-    }
-    return result.data;
-  }
+  const {createClient, createSettings} = globalThis.LocalLensContentRpc;
+  const {rpc, needsReconnect} = createClient({core, chrome, text: TEXT});
 
-  // Only these non-secret keys are read from storage. Pairing secrets stay out of the page.
   // The service decides how many batches run at once: Ollama is one at a time.
   let targetLanguage = core.defaults.targetLanguage;
   let provider = core.defaults.provider;
@@ -336,21 +294,6 @@
       translator.restart();
     }
   }
-  try {
-    Promise.resolve(chrome.storage?.local?.get({targetLanguage, provider, model}))
-      .then(value => useSettings(value), () => {});
-    chrome.storage?.onChanged?.addListener((changes, area) => {
-      if (area !== 'local') return;
-      const next = {};
-      for (const key of ['targetLanguage', 'provider', 'model']) {
-        if (changes[key]) next[key] = changes[key].newValue;
-      }
-      if (Object.keys(next).length) useSettings(next);
-    });
-  } catch {
-    // Keep the defaults.
-  }
-
   // Whole-page translation. #translate is a switch.
   const translator = globalThis.LocalLensPageTranslator.create({
     // Starting value; useSettings() calls setConcurrency() when the stored service arrives or changes.
@@ -366,6 +309,10 @@
   });
   translator.setLanguage(targetLanguage);
   showMeta();
+  const settings = createSettings({core, chrome, onChange: useSettings});
+  void settings.load();
+  settings.subscribe();
+
   // The switch, the header dot and the numbers carry the page state. #status only gets errors
   // and the skipped count, and only when that text changes, so other messages are not wiped.
   let pageMessage = '';

@@ -15,7 +15,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 const extractions = read('tests/extension-dom.test.js');
-const injected = ['core.js','dom-extract.js','captions.js','page-translator.js','content.js'].map(name => ({name,source:read('extension/'+name)}));
+const injected = ['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','content.js'].map(name => ({name,source:read('extension/'+name)}));
 const fixture = new Function('JSDOM','injected',extractions.slice(extractions.indexOf('function fixture('),extractions.indexOf("test('DOM translation"))+'\nreturn fixture;')(JSDOM,injected);
 const ok = (texts, value = 'New') => ({ok:true,data:{translations:texts.map(() => value)}});
 const gone = {ok:false,status:401,reconnect:true,error:'连接已失效，请重新连接。'};
