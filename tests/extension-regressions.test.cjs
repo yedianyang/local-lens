@@ -31,10 +31,17 @@ function background(chrome, fetch) {
   vm.runInContext(read('extension/background.js'), context);
 }
 async function dashboard(fetch) {
-  const w = new JSDOM(read('public/index.html'),{url:'http://127.0.0.1:47821',runScripts:'outside-only'}).window;
+  const dom = new JSDOM(read('public/index.html'),{url:'http://127.0.0.1:47821',runScripts:'outside-only'});
+  const w = dom.window;
   w.fetch = fetch;
   try {
-    await w.eval('(async()=>{'+read('public/app.js')+'\n})()');
+    const context = dom.getInternalVMContext();
+    for (const script of w.document.querySelectorAll('script[src]')) {
+      assert.equal(script.hasAttribute('type'), false);
+      const filename = script.getAttribute('src');
+      new vm.Script(read('public'+filename), {filename}).runInContext(context);
+    }
+    await w.__localLensAdminReady;
     return w;
   } catch (error) {
     w.close();

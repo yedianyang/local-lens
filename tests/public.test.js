@@ -1,13 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
+const pageHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+function startDashboard(dom) {
+  const context = dom.getInternalVMContext();
+  for (const script of dom.window.document.querySelectorAll('script[src]')) {
+    assert.equal(script.hasAttribute('type'), false);
+    const filename = script.getAttribute('src');
+    const source = readFileSync(new URL('../public' + filename, import.meta.url), 'utf8');
+    new vm.Script(source, { filename }).runInContext(context);
+  }
+  return dom.window.__localLensAdminReady;
+}
+
 test('dashboard keeps failed remote revocation warning visible after logout', async () => {
-  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-  const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
-  const dom = new JSDOM(html, { url: 'http://127.0.0.1:47821', runScripts: 'outside-only' });
+  const dom = new JSDOM(pageHtml, { url: 'http://127.0.0.1:47821', runScripts: 'outside-only' });
   const warning = '本机已退出，尚未确认远程撤销。可在 ChatGPT 设置中断开此应用。';
   let connected = true;
   dom.window.fetch = async path => ({ ok: true, json: async () => {
@@ -17,15 +29,13 @@ test('dashboard keeps failed remote revocation warning visible after logout', as
     if (path === '/api/oauth/logout') { connected = false; return { ok: true, revoked: false, warning }; }
     throw new Error('unexpected request');
   } });
-  await new vm.Script(`(async()=>{${source}\n})()`).runInContext(dom.getInternalVMContext());
+  await startDashboard(dom);
   dom.window.document.querySelector('#oauth-logout').click();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(dom.window.document.querySelector('#oauth-status').textContent, warning);
   dom.window.close();
 });
 
-const pageHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 const sampleNotes = () => [
   { id: 'n1', text: '第一条笔记', createdAt: '2026-11-01T00:00:00Z', url: 'https://example.com/a' },
@@ -96,7 +106,7 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
   w.Blob = class { constructor(parts) { blobs.push(parts.join('')); } };
   w.URL.createObjectURL = () => 'blob:local-lens';
   w.URL.revokeObjectURL = () => {};
-  const done = new vm.Script(`(async()=>{${appSource}\n})()`).runInContext(dom.getInternalVMContext());
+  const done = startDashboard(dom);
   if (!bootstrap) await done;
   await settle();
   const $ = selector => w.document.querySelector(selector);
@@ -689,7 +699,7 @@ test('opening with #provider-<id> scrolls to and focuses that card', async () =>
     if (path === '/api/notes') return { notes: [] };
     throw new Error('unexpected request');
   } });
-  await new vm.Script(`(async()=>{${appSource}\n})()`).runInContext(dom.getInternalVMContext());
+  await startDashboard(dom);
   await settle();
   assert.deepEqual(scrolled, ['provider-custom-router']);
   assert.equal(w.document.activeElement.id, 'provider-custom-router');
