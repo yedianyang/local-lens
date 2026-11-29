@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const pageHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
-const appSource = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+const providersSource = await readFile(new URL('../public/lib/providers-view.js', import.meta.url), 'utf8');
 function startDashboard(dom) {
   const context = dom.getInternalVMContext();
   for (const script of dom.window.document.querySelectorAll('script[src]')) {
@@ -369,7 +369,7 @@ test('saved API keys can be cleared', async () => {
 });
 
 test('oauth pending dead code is gone', () => {
-  assert.doesNotMatch(appSource, /oauth\?\.pending/);
+  assert.doesNotMatch(providersSource, /oauth\?\.pending/);
 });
 
 test('logout warning survives a focus refresh', async () => {
@@ -569,6 +569,34 @@ test('deleting a custom service hides its card, can be undone and sends DELETE a
   assert.equal(h.count('DELETE', '/api/providers/custom-router'), 1);
   assert.equal(h.$('#provider-custom-router'), null);
   h.dom.window.close();
+});
+
+test('a config response sent before deletion does not bring back the deleted service', async () => {
+  const config = richConfig();
+  const h = await setupDashboard({ config });
+  try {
+    const original = h.w.fetch;
+    let finishRefresh;
+    h.w.fetch = (path, options = {}) => {
+      if (path === '/api/config' && !options.method && !finishRefresh) {
+        return new Promise(resolve => { finishRefresh = resolve; });
+      }
+      return original(path, options);
+    };
+    h.w.dispatchEvent(new h.w.Event('focus'));
+    h.$('#provider-custom-router .danger-text').click();
+    const providers = { ...config.providers };
+    delete providers['custom-router'];
+    h.server.config = { ...config, providers };
+    await h.advance(5000);
+    assert.equal(h.$('#provider-custom-router'), null);
+
+    finishRefresh({ ok: true, json: async () => config });
+    await settle();
+    assert.equal(h.$('#provider-custom-router'), null);
+  } finally {
+    h.dom.window.close();
+  }
 });
 
 test('a failed service delete brings the card back with the error', async () => {
