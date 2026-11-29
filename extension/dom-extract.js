@@ -112,7 +112,8 @@
     if (name === 'pre') {
       const {text} = readText(el, {skip});
       if (!text.trim()) return '';
-      const longest = Math.max(2, ...(text.match(/`+/g) || []).map(run => run.length));
+      let longest = 2;
+      for (const run of text.match(/`+/g) || []) if (run.length > longest) longest = run.length;
       const fence = '`'.repeat(longest + 1);
       return fence + '\n' + text + (text.endsWith('\n') ? '' : '\n') + fence;
     }
