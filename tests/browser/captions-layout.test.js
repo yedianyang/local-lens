@@ -407,7 +407,7 @@ window.chrome = {storage: {local: {async get() { return {targetLanguage: '简体
 test('after a video change the switch stays on and the content script does not turn it off', async () => {
   const page = await openWatch('https://www.youtube.com/watch?v=aaaaaaaaaaa');
   await page.evaluate(CHROME_STUB);
-  for (const file of ['core.js', 'dom-extract.js', 'captions.js', 'page-translator.js', 'content-rpc.js', 'selection-card.js', 'content.js']) await page.evaluate(read('extension/' + file));
+  for (const file of ['core.js', 'dom-extract.js', 'captions.js', 'page-translator.js', 'content-rpc.js', 'selection-card.js', 'content-notes.js', 'content.js']) await page.evaluate(read('extension/' + file));
   const pressed = () => page.evaluate(() => window.__localLens && document.querySelector('[data-local-lens-captions]') !== null);
   const toggle = () => page.evaluate(() => {
     const button = window.__shadows.map(root => root.getElementById('youtube')).find(Boolean);

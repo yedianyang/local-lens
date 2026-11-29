@@ -1,7 +1,7 @@
 /* Shared popup/context-menu entry. Only the non-secret service address enters a tab. */
 (() => {
   const commands=new Set(['open','translatePage','translateSelection']);
-  const files=['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content.js'];
+  const files=['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content-notes.js','content.js'];
   const PAGE_CHANGED='网页已切换，请重新打开。';
   const OPEN_FAILED='无法在此页面打开阅读助手。请刷新普通网页后重试。';
   function validatePage(value,base){

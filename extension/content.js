@@ -353,10 +353,18 @@
     else translator.stop();
   };
 
+  const notes = globalThis.LocalLensPanelNotes.create({
+    elements: {
+      noteList: $('noteList'), noteCount: $('noteCount'), noteEmpty: $('noteEmpty'),
+      undoBar: $('undoBar'), undoButton: $('undo'), exportButton: $('export'),
+    },
+    rpc, say, report, safe, undoMs: UNDO_MS, text: TEXT,
+    isNotesTabOpen: () => shadow.querySelector('[data-tab="notes"]').getAttribute('aria-selected') === 'true',
+  });
   const selection = globalThis.LocalLensSelectionCard.create({
     core, tokens: TOKENS, icons: {close: ICON_CLOSE}, text: TEXT,
     getHost: () => host, getShadow: () => shadow, getTargetLanguage: () => targetLanguage,
-    pageKey, keyOf, rpc, saveNote, say, safe, onCaptureChange: renderSelectionActions,
+    pageKey, keyOf, rpc, saveNote: notes.save, say, safe, onCaptureChange: renderSelectionActions,
     maxSelection: MAX_SELECTION,
   });
   function renderSelectionActions() {
@@ -382,7 +390,7 @@
         return;
       }
       tab(button.dataset.tab);
-      if (button.dataset.tab === 'notes') loadNotes().catch(report);
+      if (button.dataset.tab === 'notes') notes.load().catch(report);
     };
   });
 
@@ -474,15 +482,6 @@
       }
     }
   }
-  async function saveNote(text, source) {
-    if (!text?.trim()) throw fail('noteEmpty');
-    await rpc({action: 'saveNote', note: {text, ...source}});
-    say('noteSaved');
-    // An open notes tab shows the new note. A failed refresh does not undo the save.
-    if (shadow.querySelector('[data-tab="notes"]').getAttribute('aria-selected') === 'true') {
-      await loadNotes().catch(() => {});
-    }
-  }
   // Read the anchor again at click time: translations inserted since the capture move the text.
   $('selection').onclick = safe(() => {
     const text = selection.selectedText();
@@ -496,7 +495,7 @@
   $('saveSelection').onclick = safe(() => {
     const text = selection.selectedText();
     const captured = selection.getCaptured();
-    return saveNote(text, {url: captured.url, title: captured.title, selection: text});
+    return notes.save(text, {url: captured.url, title: captured.title, selection: text});
   });
   $('ask').onclick = safe(() => {
     const question = $('question').value.trim();
@@ -506,107 +505,13 @@
   $('save').onclick = safe(() => {
     const captured = selection.getCaptured();
     const context = selection.getContextText();
-    return saveNote($('question').value.trim() || context, {url: captured?.url || location.href, title: captured?.title || document.title, selection: context});
+    return notes.save($('question').value.trim() || context, {url: captured?.url || location.href, title: captured?.title || document.title, selection: context});
   });
   $('saveAnswer').onclick = safe(() => {
     if (!answerSource) throw fail('noAnswer');
-    return saveNote($('answer').textContent, answerSource);
+    return notes.save($('answer').textContent, answerSource);
   });
 
-  // Notes. A deleted note leaves the list at once and is sent to the service after UNDO_MS.
-  // Leaving the page drops the deletes that have not been sent, so the notes stay.
-  let notes = [];
-  const pendingDeletes = new Map();
-  // Notes whose delete request was sent. A list that was fetched before it finished still has them.
-  const sentDeletes = new Set();
-  function renderNotes() {
-    $('noteList').replaceChildren();
-    $('noteCount').textContent = String(notes.length);
-    $('noteEmpty').hidden = notes.length > 0;
-    $('export').hidden = notes.length === 0;
-    for (const note of notes) {
-      const article = document.createElement('article');
-      const text = document.createElement('p');
-      const link = document.createElement('a');
-      text.textContent = note.text;
-      article.append(text);
-      link.textContent = note.title || TEXT.noteSource;
-      try {
-        const url = new URL(note.url);
-        if (/^https?:$/.test(url.protocol)) {
-          link.href = url.href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-        }
-      } catch {
-        // Notes without a valid address show the title only.
-      }
-      article.append(link);
-      if (note.id) {
-        const remove = document.createElement('button');
-        remove.className = 'delete';
-        remove.dataset.delete = '';
-        remove.textContent = TEXT.deleteNote;
-        remove.onclick = () => deleteNote(note);
-        article.append(remove);
-      }
-      $('noteList').append(article);
-    }
-  }
-  async function loadNotes() {
-    const data = await rpc({action: 'notes'});
-    notes = data.notes.filter(note => !pendingDeletes.has(note.id) && !sentDeletes.has(note.id));
-    renderNotes();
-  }
-  function deleteNote(note) {
-    const index = notes.indexOf(note);
-    if (index < 0) return;
-    notes.splice(index, 1);
-    const entry = {note, index};
-    entry.timer = setTimeout(async () => {
-      pendingDeletes.delete(note.id);
-      $('undoBar').hidden = pendingDeletes.size === 0;
-      sentDeletes.add(note.id);
-      try {
-        await rpc({action: 'deleteNote', id: note.id});
-      } catch (error) {
-        sentDeletes.delete(note.id);
-        report(error);
-        await loadNotes().catch(() => {});
-      }
-    }, UNDO_MS);
-    pendingDeletes.set(note.id, entry);
-    $('undoBar').hidden = false;
-    renderNotes();
-  }
-  // One undo brings back every delete that has not been sent. The last deleted goes back first,
-  // because each index was taken from the list as it was at that moment.
-  $('undo').onclick = () => {
-    const entries = [...pendingDeletes.values()].reverse();
-    if (!entries.length) return;
-    for (const entry of entries) {
-      clearTimeout(entry.timer);
-      notes.splice(Math.min(entry.index, notes.length), 0, entry.note);
-    }
-    pendingDeletes.clear();
-    $('undoBar').hidden = true;
-    renderNotes();
-  };
-  addEventListener('pagehide', () => {
-    for (const entry of pendingDeletes.values()) clearTimeout(entry.timer);
-    pendingDeletes.clear();
-  });
-  $('export').onclick = safe(async () => {
-    await loadNotes();
-    const blob = new Blob([JSON.stringify({exportedAt: new Date().toISOString(), notes}, null, 2)], {type: 'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'local-lens-notes.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    say('exported');
-  });
   for (const engine of ['google', 'bing']) {
     $(engine).onclick = () => {
       const query = $('question').value.trim() || selection.getCaptured()?.text || '';
