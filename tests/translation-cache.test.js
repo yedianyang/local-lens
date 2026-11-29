@@ -68,7 +68,7 @@ test('a damaged file becomes an empty cache and is renamed aside', () => {
   cache.close();
 });
 
-async function fixture(t, { stream = false } = {}) {
+async function fixture(t, { stream = false, flushMs = 20 } = {}) {
   const dataDir = tempDir();
   const calls = [];
   const fetchImpl = async (url, options) => {
@@ -77,7 +77,7 @@ async function fixture(t, { stream = false } = {}) {
     calls.push({ model: body.model, texts });
     return Response.json({ message: { content: JSON.stringify({ translations: texts.map(text => `${body.model}:${text}`) }) }, done_reason: 'stop' });
   };
-  const app = createApp({ dataDir, fetchImpl, translationCacheOptions: { flushMs: 20 } });
+  const app = createApp({ dataDir, fetchImpl, translationCacheOptions: { flushMs } });
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -94,8 +94,19 @@ async function fixture(t, { stream = false } = {}) {
     const lines = (await response.text()).split('\n').filter(Boolean).map(line => JSON.parse(line));
     return lines.find(line => line.type === 'result').data;
   };
-  return { base, auth, calls, translate, dataDir };
+  return { app, base, auth, calls, translate, dataDir };
 }
+
+test('app close flushes pending translations and keeps the old hook as an alias', async t => {
+  const { app, translate, dataDir } = await fixture(t, { flushMs: 0 });
+  const file = join(dataDir, 'translations.json');
+  assert.deepEqual((await translate({ texts: ['a'] })).translations, ['m1:a']);
+  assert.equal(existsSync(file), false);
+  app.locals.close();
+  assert.equal(app.locals.flushTranslations, app.locals.close);
+  const cache = createTranslationCache(dataDir, { flushMs: 0 });
+  assert.equal(cache.get(entry('ollama@http://127.0.0.1:11434', 'm1', '简体中文', 'a')), 'm1:a');
+});
 
 test('a repeated request is answered without calling the model', async t => {
   const { translate, calls } = await fixture(t);

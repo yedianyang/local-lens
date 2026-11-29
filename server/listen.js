@@ -29,7 +29,7 @@ server.listen(port, host, () => {
     server.on('request', app);
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       process.once(signal, () => {
-        try { app.locals.flushTranslations(); } catch {}
+        try { (app.locals.close ?? app.locals.flushTranslations)(); } catch {}
         process.exit(0);
       });
     }

@@ -103,10 +103,15 @@ test('NDJSON keeps plain JSON status codes for auth and validation errors', asyn
   });
   assert.equal(unauthorized.status, 401);
   assert.match(unauthorized.headers.get('content-type'), /application\/json/);
-  const invalid = await request('/api/translate', { ...translateBody, texts: [] }, { headers: { accept: NDJSON } });
-  assert.equal(invalid.status, 400);
-  assert.match(invalid.headers.get('content-type'), /application\/json/);
-  assert.equal(typeof (await invalid.json()).error, 'string');
+  for (const [path, body] of [
+    ['/api/translate', { ...translateBody, texts: [] }],
+    ['/api/ask', { ...askBody, question: '' }]
+  ]) {
+    const invalid = await request(path, body, { headers: { accept: NDJSON } });
+    assert.equal(invalid.status, 400);
+    assert.match(invalid.headers.get('content-type'), /application\/json/);
+    assert.deepEqual(await invalid.json(), { error: '请求参数无效。' });
+  }
 });
 
 test('client disconnect aborts the upstream model request', async t => {
