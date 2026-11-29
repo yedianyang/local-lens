@@ -40,8 +40,8 @@ test('reader entry opens HTTP HTTPS and ordinary loopback pages without requirin
 });
 test('reader entry injects the shared files in the agreed order',async()=>{
  const f=fixture();await f.entry.open(f.chrome,{command:'open'});
- assert.deepEqual(Array.from(f.executions[1].files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','content.js']);
- assert.deepEqual(Array.from(f.entry.files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','content.js']);
+ assert.deepEqual(Array.from(f.executions[1].files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content.js']);
+ assert.deepEqual(Array.from(f.entry.files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content.js']);
 });
 test('reader entry blocks management aliases and restricted schemes before injecting',async()=>{
  for(const url of ['http://localhost:47821/','http://127.0.0.1:47821/connect.html','chrome://settings','file:///tmp/a','https://chromewebstore.google.com/detail/example']){
