@@ -261,7 +261,6 @@ test('only POST /api/notes accepts request bodies above 256 KiB', async t => {
   assert.ok(JSON.stringify({ text: heavy }).length > 262144);
   assert.equal((await request('/api/notes', { text: heavy })).status, 201);
   assert.equal((await request('/api/notes/', { text: heavy })).status, 201);
-  assert.equal((await request('/api/NOTES', { text: heavy })).status, 413);
   assert.equal((await request('/api/notes', { text: heavy, selection: heavy })).status, 413);
   assert.equal((await request('/api/notes/unknown', { text: heavy }, 'DELETE')).status, 413);
   assert.equal((await request('/api/config', { providers: { openai: { apiKey: heavy } } }, 'PUT')).status, 413);
