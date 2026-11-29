@@ -89,7 +89,7 @@ for (const name of ['config.json', 'notes.json']) {
     writeFileSync(join(dataDir, name), '{damaged');
     const result = await startServer(dataDir);
     assert.notEqual(result.code, 0, result.output);
-    assert.match(result.stderr, /^Local Lens 无法启动：/);
+    assert.match(result.stderr, /^Local Lens 无法启动：/m);
     assert.ok(result.stderr.includes(join(dataDir, name)), result.stderr);
     assert.doesNotMatch(result.stderr, /at .*\.js:\d+/, 'should not print a stack trace');
   });

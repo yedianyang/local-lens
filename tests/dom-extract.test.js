@@ -100,3 +100,21 @@ test('extractArticle preserves long paragraphs and bounds the saved content', t 
   assert.equal(extract.extractArticle(document).content, paragraph);
   assert.equal(extract.extractArticle(document, {maxContent: 500}).content, paragraph.slice(0, 500));
 });
+
+test('extractArticle keeps notranslate code, uses longer fences for backticks, and prefers article inside main', t => {
+  const sidebar = '侧栏推荐卡片摘要'.repeat(12);
+  const {document, extract} = fixture(t, `
+    <aside><article><p>${sidebar}</p></article></aside>
+    <main><article>
+      <h1>Markdown Guide</h1>
+      <pre><code translate="no">echo keep-this</code></pre>
+      <div class="notranslate"><pre><code>\`\`\`js\nconst x = 1;\n\`\`\`</code></pre></div>
+      <p>Following paragraph after the fenced code example stays prose in the saved article.</p>
+    </article></main>
+  `);
+  const content = extract.extractArticle(document).content;
+  assert.equal(content.includes(sidebar), false);
+  assert.equal(content.includes('```\necho keep-this\n```'), true);
+  assert.equal(content.includes('````\n```js\nconst x = 1;\n```\n````'), true);
+  assert.equal(content.includes('Following paragraph after the fenced code example stays prose'), true);
+});

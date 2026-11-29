@@ -12,8 +12,8 @@
   const NESTED = BLOCKS + ',ul,ol,dl,table,pre,figure,form,fieldset,hr,nav,menu,address,details,hgroup,iframe,video,audio,canvas,input,textarea,select,button,[contenteditable]:not([contenteditable="false"])';
   const ARTICLE_SKIP = 'nav,menu,button,select,textarea,input,option,svg,script,style,noscript,template,'
     + '[role="navigation"],[role="menu"],[role="menubar"],[role="menuitem"],[role="button"],[role="toolbar"],[role="tablist"],[role="tab"],[role="listbox"],[role="option"],'
-    + '[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[aria-hidden="true"],' + OWN;
-  const SKIP = 'pre,code,kbd,samp,' + ARTICLE_SKIP;
+    + '[contenteditable]:not([contenteditable="false"]),[aria-hidden="true"],' + OWN;
+  const SKIP = 'pre,code,kbd,samp,[translate="no"],.notranslate,' + ARTICLE_SKIP;
   const ARTICLE_BLOCKS = BLOCKS + ',address,details,figure,ul,ol,dl,table,thead,tbody,tfoot,tr,hr,pre';
   const MIN_ARTICLE_TEXT = 80;
   const IGNORED_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'canvas', 'iframe', 'textarea', 'select', 'input', 'button']);
@@ -111,7 +111,10 @@
     const name = el.localName;
     if (name === 'pre') {
       const {text} = readText(el, {skip});
-      return text.trim() ? '```\n' + text + (text.endsWith('\n') ? '' : '\n') + '```' : '';
+      if (!text.trim()) return '';
+      const longest = Math.max(2, ...(text.match(/`+/g) || []).map(run => run.length));
+      const fence = '`'.repeat(longest + 1);
+      return fence + '\n' + text + (text.endsWith('\n') ? '' : '\n') + fence;
     }
 
     // Keep inline text on either side of nested blocks in its original order.
@@ -145,7 +148,7 @@
     const {href: url, hostname: site} = doc.location;
     const title = doc.title.trim() || site;
     // An article inside main usually leaves out the surrounding navigation and related links.
-    for (const selector of ['article', 'main,[role="main"]']) {
+    for (const selector of ['main article,[role="main"] article', 'article', 'main,[role="main"]']) {
       for (const el of doc.querySelectorAll(selector)) {
         if (el.closest(ARTICLE_SKIP + ',[hidden]') || !el.getClientRects().length) continue;
         const content = articleText(el, ARTICLE_SKIP);
