@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
+import { createArticlesStore } from './storage/articles-store.js';
 import { createTranslationCache } from './translation-cache.js';
 import { ServiceError } from './errors.js';
 import { securityMiddleware, bootstrapGuard, bearerAuth } from './http/security.js';
@@ -11,9 +12,11 @@ import { createLlmGateway } from './services/llm-gateway.js';
 import { createConfigService } from './services/config.js';
 import { createTranslateService } from './services/translate.js';
 import { createAskService } from './services/ask.js';
+import { createArticlesService } from './services/articles.js';
 import { createNotesService } from './services/notes.js';
 import { createConfigRouter } from './routes/config.js';
 import { createLlmRouter } from './routes/llm.js';
+import { createArticlesRouter } from './routes/articles.js';
 import { createNotesRouter } from './routes/notes.js';
 import { createOAuthRouter, createOAuthCallbackHandler } from './routes/oauth.js';
 
@@ -36,11 +39,19 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   const translateService = createTranslateService({ gateway, translations });
   const askService = createAskService({ gateway });
   const notesService = createNotesService({ store });
+  const articlesStore = createArticlesStore(dataDir);
+  const articlesService = createArticlesService({ articlesStore, askService });
   const respond = createResponder({ timeoutMs, pingIntervalMs });
 
   const app = express();
-  app.locals.close = () => translations.flush();
-  app.locals.flushTranslations = app.locals.close;
+  app.locals.flushTranslations = () => translations.flush();
+  app.locals.close = () => {
+    try {
+      translations.flush();
+    } finally {
+      articlesStore.close();
+    }
+  };
   app.disable('x-powered-by');
   app.use(securityMiddleware());
   app.get('/api/health', (req, res) => res.json({ ok: true, service: 'local-lens' }));
@@ -51,6 +62,7 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   app.use('/api', createConfigRouter({ configService }));
   app.use('/api', createLlmRouter({ gateway, translateService, askService, respond }));
   app.use('/api', createNotesRouter({ notesService }));
+  app.use('/api', createArticlesRouter({ articlesService, respond }));
   app.use('/api', createOAuthRouter({ oauth }));
   app.use('/api', express.json({ limit: '256kb', strict: true }), (req, res) => res.status(404).json({ error: '接口不存在。' }));
   app.use(express.static(resolve(fileURLToPath(new URL('../public', import.meta.url))), { dotfiles: 'deny' }));

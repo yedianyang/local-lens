@@ -123,9 +123,9 @@ test('server starts and answers /api/health when the port is free', async t => {
   assert.equal(response.status, 200);
 });
 
-test('package.json declares Node 22 and the browser test script', () => {
+test('package.json declares Node 22.16.0 and the browser test script', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.engines?.node, '>=22');
+  assert.equal(pkg.engines?.node, '>=22.16.0');
   assert.equal(pkg.scripts['test:browser'], 'node --test tests/browser/*.test.js');
 });
 
@@ -185,7 +185,7 @@ const stubs = {
   node: [
     'case "$1" in',
     '  -e) exec "$REAL_NODE" "$@" ;;',
-    '  -v|--version) echo "v$FAKE_NODE_MAJOR.1.0" ;;',
+    '  -v|--version) echo "v$FAKE_NODE_VERSION" ;;',
     '  server/listen.js)',
     '    echo "$@" >> "$STUB/node.log"',
     '    if [ "$FAKE_SERVER" = ok ]; then',
@@ -201,7 +201,7 @@ const stubs = {
   ].join('\n')
 };
 
-function launcherFixture({ nodeMajor = 22, server = 'ok', health, lsof, depsInstalled = true } = {}) {
+function launcherFixture({ nodeVersion = '22.16.0', server = 'ok', health, lsof, depsInstalled = true } = {}) {
   const dir = tempDir('local-lens-launcher-');
   const stub = join(dir, 'stub');
   mkdirSync(stub);
@@ -221,7 +221,7 @@ function launcherFixture({ nodeMajor = 22, server = 'ok', health, lsof, depsInst
     // Keep the user's ~/.zshenv from putting real commands ahead of the stubs.
     ZDOTDIR: dir,
     STUB: stub,
-    FAKE_NODE_MAJOR: String(nodeMajor),
+    FAKE_NODE_VERSION: nodeVersion,
     FAKE_SERVER: server,
     REAL_NODE: process.execPath
   };
@@ -260,12 +260,12 @@ test('launcher ignores health text that only contains the service name', async (
   assert.equal(fixture.read('open.log'), '');
 });
 
-test('launcher refuses Node older than 22', async () => {
-  const fixture = launcherFixture({ nodeMajor: 20 });
+test('launcher refuses Node older than 22.16.0', async () => {
+  const fixture = launcherFixture({ nodeVersion: '22.15.0' });
   const result = await fixture.run();
   assert.notEqual(result.code, 0, result.output);
-  assert.match(result.output, /22/);
-  assert.match(result.output, /v20\.1\.0/);
+  assert.match(result.output, /22\.16\.0/);
+  assert.match(result.output, /v22\.15\.0/);
   assert.equal(fixture.read('node.log'), '');
   assert.equal(fixture.read('open.log'), '');
 });

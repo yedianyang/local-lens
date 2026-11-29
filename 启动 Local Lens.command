@@ -32,15 +32,15 @@ if is_local_lens; then
 fi
 
 if ! command -v node >/dev/null; then
-  print '请先安装 Node.js 22 或更新版本。'
+  print '请先安装 Node.js 22.16.0 或更新版本。'
   pause
   exit 1
 fi
 
 node_version=$(node -v)
-node_major=${${node_version#v}%%.*}
-if [[ $node_major != <-> ]] || (( node_major < 22 )); then
-  print "Local Lens 需要 Node.js 22 或更新版本，当前是 $node_version。请升级 Node.js 后重新打开。"
+autoload -Uz is-at-least
+if [[ $node_version != v<->.<->.<-> ]] || ! is-at-least 22.16.0 "${node_version#v}"; then
+  print "Local Lens 需要 Node.js 22.16.0 或更新版本，当前是 $node_version。请升级 Node.js 后重新打开。"
   pause
   exit 1
 fi

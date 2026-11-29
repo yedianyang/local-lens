@@ -5,7 +5,7 @@
   "type": "module",
   "description": "本地网页翻译、字幕、问答与笔记",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.16.0"
   },
   "scripts": {
     "start": "node server/listen.js",

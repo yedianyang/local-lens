@@ -4,7 +4,7 @@
 
 ## 启动
 
-要求 Node.js 22 或更新版本，Chrome 或 Chromium。
+要求 Node.js 22.16.0 或更新版本，Chrome 或 Chromium。
 
 在项目目录里运行：
 

@@ -97,15 +97,30 @@ async function fixture(t, { stream = false, flushMs = 20 } = {}) {
   return { app, base, auth, calls, translate, dataDir };
 }
 
-test('app close flushes pending translations and keeps the old hook as an alias', async t => {
-  const { app, translate, dataDir } = await fixture(t, { flushMs: 0 });
+test('flushing translations leaves articles available, and app close flushes again and closes articles', async t => {
+  const { app, base, auth, translate, dataDir } = await fixture(t, { flushMs: 0 });
   const file = join(dataDir, 'translations.json');
+  const saved = await fetch(base + '/api/articles', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com/news', content: 'Article text.' })
+  });
+  assert.equal(saved.status, 201);
+  const { article } = await saved.json();
+  const articleUrl = base + '/api/articles/' + article.id;
   assert.deepEqual((await translate({ texts: ['a'] })).translations, ['m1:a']);
   assert.equal(existsSync(file), false);
+  app.locals.flushTranslations();
+  assert.equal(existsSync(file), true);
+  assert.deepEqual(await (await fetch(articleUrl, { headers: auth })).json(), { article });
+
+  assert.deepEqual((await translate({ texts: ['b'] })).translations, ['m1:b']);
   app.locals.close();
-  assert.equal(app.locals.flushTranslations, app.locals.close);
+  app.locals.close();
+  assert.equal((await fetch(articleUrl, { headers: auth })).status, 500);
   const cache = createTranslationCache(dataDir, { flushMs: 0 });
-  assert.equal(cache.get(entry('ollama@http://127.0.0.1:11434', 'm1', '简体中文', 'a')), 'm1:a');
+  assert.equal(cache.get(entry('ollama@http://127.0.0.1:11434', 'm1', '简体中文', 'b')), 'm1:b');
+  cache.close();
 });
 
 test('a repeated request is answered without calling the model', async t => {
