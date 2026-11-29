@@ -1,5 +1,5 @@
 import { ServiceError } from '../errors.js';
-import { isObject, keys, string, validate } from '../http/respond.js';
+import { isObject, keys, string, validate } from '../validation.js';
 import { providerEntries, customIds, isProviderId, isCustomId, MAX_CUSTOM, isLocalUrl, normalizeBaseUrl } from '../llm/index.js';
 
 // Reads an API key: trimmed, ASCII only. An empty result means the key is cleared.
@@ -87,5 +87,9 @@ export function createConfigService({ store, oauth, gateway, translations }) {
     store.setProviders(rest);
   }
 
-  return { getView, updateProviders, deleteProvider };
+  function clearTranslations() {
+    translations.clear();
+  }
+
+  return { getView, updateProviders, deleteProvider, clearTranslations };
 }

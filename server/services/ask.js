@@ -1,4 +1,4 @@
-import { keys, string, validate } from '../http/respond.js';
+import { keys, string, validate } from '../validation.js';
 
 const ANSWER_LIMIT = 48000;
 const TRUNCATED_MARK = '（回答被截断）';

@@ -1,4 +1,4 @@
-import { string, validate } from '../http/respond.js';
+import { string, validate } from '../validation.js';
 import { getAdapter, isProviderId } from '../llm/index.js';
 
 const CATALOG_TIMEOUT_MS = 15000;

@@ -48,7 +48,7 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   app.get('/api/oauth/callback', createOAuthCallbackHandler({ oauth }));
 
   app.use('/api', bearerAuth(() => store.config.token));
-  app.use('/api', createConfigRouter({ configService, translations }));
+  app.use('/api', createConfigRouter({ configService }));
   app.use('/api', createLlmRouter({ gateway, translateService, askService, respond }));
   app.use('/api', createNotesRouter({ notesService }));
   app.use('/api', createOAuthRouter({ oauth }));

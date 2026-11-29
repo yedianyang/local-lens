@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ServiceError } from '../errors.js';
-import { keys, string, validate } from '../http/respond.js';
+import { keys, string, validate } from '../validation.js';
 
 export function createNotesService({ store }) {
   function create(body) {

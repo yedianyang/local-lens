@@ -1,7 +1,7 @@
 import express from 'express';
 import { keys } from '../http/respond.js';
 
-export function createConfigRouter({ configService, translations }) {
+export function createConfigRouter({ configService }) {
   const router = express.Router();
   const json = express.json({ limit: '256kb', strict: true });
 
@@ -16,7 +16,7 @@ export function createConfigRouter({ configService, translations }) {
     res.json({ ok: true });
   });
   router.delete('/translations', json, (req, res) => {
-    translations.clear();
+    configService.clearTranslations();
     res.json({ ok: true });
   });
 

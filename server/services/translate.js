@@ -1,5 +1,5 @@
 import { ServiceError } from '../errors.js';
-import { isObject, keys, string, validate } from '../http/respond.js';
+import { isObject, keys, string, validate } from '../validation.js';
 
 export function createTranslateService({ gateway, translations }) {
   function prepare(body) {
