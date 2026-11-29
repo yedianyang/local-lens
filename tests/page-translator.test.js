@@ -9,7 +9,7 @@ const engine = read('page-translator.js');
 const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function fixture(html, translate = async texts => texts.map(text => '译 ' + text)) {
+function fixture(html, translate = async texts => texts.map(text => '译 ' + text), options = {}) {
   const dom = new JSDOM(html, {url: 'https://example.com/article', runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
   w.HTMLElement.prototype.getClientRects = () => [{}];
@@ -23,6 +23,7 @@ function fixture(html, translate = async texts => texts.map(text => '译 ' + tex
       return translate(texts, signal, language);
     },
     onState: state => states.push(state),
+    ...options,
   });
   return {
     w, translator, requests, states,
@@ -139,6 +140,8 @@ test('the translation inherits the block typography and uses the source line-hei
       assert.equal(node.style.getPropertyValue(property), 'inherit', property);
       assert.equal(node.style.getPropertyPriority(property), 'important', property);
     }
+    // Translations are 2px larger than the original text.
+    assert.equal(node.style.getPropertyValue('font-size'), 'calc(1em + 2px)');
     assert.equal(node.parentElement.id, 'p');
   } finally {
     f.close();
@@ -221,7 +224,7 @@ test('stop aborts the request in flight and removes translations; reset also for
   }
 });
 
-test('a failed later batch returns to off and removes every inserted translation, the cache keeps the finished batch', async () => {
+test('a failed later batch keeps the shown translations, reports error and leaves the switch on', async () => {
   let count = 0;
   const html = Array.from({length: 21}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
   const f = fixture(html, async texts => {
@@ -234,18 +237,220 @@ test('a failed later batch returns to off and removes every inserted translation
     await turn();
     await turn();
     const last = f.states.at(-1);
-    assert.equal(last.state, 'off');
+    assert.equal(last.state, 'error');
+    assert.equal(f.translator.state, 'error');
     assert.equal(last.error, '模型不可用');
-    assert.equal(last.done, 0);
-    assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length, 0, 'switch and page must agree');
-    f.translator.start();
+    assert.equal(last.done, 3, 'the finished first batch stays on the page');
+    assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length, 3);
+    assert.ok(f.translationOf('p0'));
+    f.translator.retry();
     await turn();
     await turn();
     // The first batch (3 texts) is cached; the retry only asks for the 18 that were not translated.
     const retried = f.requests.slice(2).flatMap(request => request.texts);
     assert.equal(retried.length, 18, 'only untranslated texts are requested again');
     assert.ok(!retried.includes('Paragraph 0'));
+    assert.equal(f.translator.state, 'on');
+    assert.equal(f.states.at(-1).error, '');
+    assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length, 21);
+  } finally {
+    f.close();
+  }
+});
+
+test('start after an error retries too, and stop in the error state removes the translations', async () => {
+  let fail = true;
+  const f = fixture('<p id="a">First paragraph</p>', async texts => {
+    if (fail) throw Error('断开');
+    return texts.map(text => '译 ' + text);
+  });
+  try {
+    f.translator.start();
+    await turn();
+    assert.equal(f.translator.state, 'error');
+    fail = false;
+    f.translator.start();
+    await turn();
+    assert.equal(f.translator.state, 'on');
+    assert.equal(f.translationOf('a').textContent, '译 First paragraph');
+    fail = true;
+    f.w.document.getElementById('a').textContent = 'Changed paragraph';
+    await wait(520);
+    assert.equal(f.translator.state, 'error');
+    f.translator.stop();
+    assert.equal(f.translator.state, 'off');
+    assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length, 0);
+    assert.equal(f.states.at(-1).error, '');
+  } finally {
+    f.close();
+  }
+});
+
+test('retry does nothing unless the translator is in the error state', async () => {
+  const f = fixture('<p id="a">First paragraph</p>');
+  try {
+    f.translator.retry();
+    assert.equal(f.translator.state, 'off');
+    f.translator.start();
+    await turn();
+    f.translator.retry();
+    assert.equal(f.requests.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('with concurrency 1 only one request is in flight at a time', async () => {
+  let inflight = 0;
+  let peak = 0;
+  const html = Array.from({length: 30}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
+  const f = fixture(html, async texts => {
+    inflight++;
+    peak = Math.max(peak, inflight);
+    await wait(5);
+    inflight--;
+    return texts.map(text => '译 ' + text);
+  });
+  try {
+    f.translator.start();
+    await wait(150);
+    assert.equal(peak, 1);
+    assert.equal(f.sent().length, 30);
+  } finally {
+    f.close();
+  }
+});
+
+test('concurrency lets several batches run at once and each batch shows its text when it returns', async () => {
+  const releases = [];
+  let inflight = 0;
+  let peak = 0;
+  const html = Array.from({length: 30}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
+  const f = fixture(html, texts => new Promise(resolve => {
+    inflight++;
+    peak = Math.max(peak, inflight);
+    releases.push(() => {
+      inflight--;
+      resolve(texts.map(text => '译 ' + text));
+    });
+  }), {concurrency: 2});
+  try {
+    f.translator.start();
+    await turn();
+    assert.equal(f.requests.length, 2, 'two batches start together');
+    releases[1]();
+    await turn();
+    assert.ok(f.translationOf('p3'), 'the second batch shows its text while the first is pending');
+    assert.equal(f.translationOf('p0'), null);
+    assert.equal(f.requests.length, 3, 'a free slot takes the next batch');
+    while (releases.length < f.requests.length || inflight) {
+      releases.forEach(release => release());
+      await turn();
+      if (f.requests.length >= 4 && !inflight) break;
+    }
+    releases.forEach(release => release());
+    await wait(20);
+    assert.ok(peak <= 2);
+    assert.equal(new Set(f.sent()).size, 30);
+    assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length, 30);
+  } finally {
+    f.close();
+  }
+});
+
+test('setConcurrency changes the limit for the next run, and bad values fall back to 1', async () => {
+  let inflight = 0;
+  let peak = 0;
+  const html = Array.from({length: 30}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
+  const f = fixture(html, async texts => {
+    inflight++;
+    peak = Math.max(peak, inflight);
+    await wait(5);
+    inflight--;
+    return texts.map(text => '译 ' + text);
+  });
+  try {
+    f.translator.setConcurrency(4);
+    f.translator.start();
+    await wait(150);
+    assert.ok(peak > 1 && peak <= 4, 'peak ' + peak);
+    f.translator.reset();
+    peak = 0;
+    f.translator.setConcurrency('x');
+    f.translator.start();
+    await wait(150);
+    assert.equal(peak, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('one failed batch among concurrent ones aborts the rest and keeps what is shown', async () => {
+  let count = 0;
+  const signals = [];
+  const html = Array.from({length: 21}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
+  const f = fixture(html, (texts, signal) => {
+    count++;
+    signals.push(signal);
+    if (count === 1) return Promise.resolve(texts.map(text => '译 ' + text));
+    if (count === 2) return Promise.reject(Error('第二批失败'));
+    return new Promise(() => {});
+  }, {concurrency: 3});
+  try {
+    f.translator.start();
+    await wait(20);
+    assert.equal(f.translator.state, 'error');
+    assert.equal(f.states.at(-1).error, '第二批失败');
+    assert.ok(f.translationOf('p0'), 'the batch that finished stays');
+    assert.equal(signals[2].aborted, true);
+  } finally {
+    f.close();
+  }
+});
+
+test('a language change clears old translations in every state, and resuming translates in the new language', async () => {
+  const f = fixture('<p id="a">A whole paragraph to read.</p>', async (texts, signal, language) => texts.map(() => language === 'French' ? 'Bonjour' : 'Hello'));
+  try {
+    f.translator.setLanguage('French');
+    f.translator.start();
+    await wait(20);
+    assert.equal(f.translationOf('a').textContent, 'Bonjour');
+    f.translator.pause();
+    f.translator.setLanguage('English');
+    assert.equal(f.translationOf('a'), null, 'the French text is gone while paused');
+    assert.equal(f.states.at(-1).done, 0);
+    assert.equal(f.translator.state, 'paused');
+    assert.equal(f.requests.length, 1, 'nothing is requested while paused');
+    f.translator.start();
+    await wait(20);
+    assert.equal(f.translationOf('a').textContent, 'Hello');
+    assert.deepEqual(f.requests.map(request => request.language), ['French', 'English']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a language change in the error state clears the old translations and retry uses the new language', async () => {
+  let count = 0;
+  const html = Array.from({length: 5}, (_, i) => `<p id="p${i}">Paragraph ${i} of the text.</p>`).join('');
+  const f = fixture(html, async (texts, signal, language) => {
+    count++;
+    if (count === 2) throw Error('失败');
+    return texts.map(() => language);
+  });
+  try {
+    f.translator.setLanguage('French');
+    f.translator.start();
+    await wait(20);
+    assert.equal(f.translator.state, 'error');
     assert.ok(f.translationOf('p0'));
+    f.translator.setLanguage('English');
+    assert.equal(f.translationOf('p0'), null);
+    assert.equal(f.translator.state, 'error');
+    f.translator.retry();
+    await wait(30);
+    assert.equal(f.translationOf('p0').textContent, 'English');
+    assert.equal(f.translationOf('p4').textContent, 'English');
   } finally {
     f.close();
   }
@@ -429,6 +634,105 @@ test('batches start small near the viewport and grow, so the first translations 
     assert.ok(sizes.every(size => size <= 20));
     const {growingBatches} = f.w.LocalLensPageTranslator;
     assert.deepEqual(Array.from(growingBatches(['x'.repeat(23000)]), batch => batch.length), [1]);
+  } finally {
+    f.close();
+  }
+});
+
+test('E3: restart aborts requests in flight and rescans with the new concurrency, keeping shown translations', async () => {
+  let inflight = 0;
+  let peak = 0;
+  let calls = 0;
+  const html = Array.from({length: 12}, (_, i) => `<p id="p${i}">Paragraph ${i}</p>`).join('');
+  const f = fixture(html, async (texts, signal) => {
+    const first = calls++ === 0;
+    inflight++;
+    peak = Math.max(peak, inflight);
+    try {
+      await wait(first ? 40 : 5);
+      return texts.map(text => '译 ' + text);
+    } finally {
+      inflight--;
+    }
+  }, {concurrency: 4});
+  try {
+    f.translator.start();
+    await wait(1);
+    assert.ok(inflight > 1, 'several batches run at once with concurrency 4');
+    f.translator.setConcurrency(1);
+    f.translator.restart();
+    assert.equal(f.requests[0].signal.aborted, true, 'the request in flight is aborted');
+    peak = 0;
+    await wait(300);
+    assert.equal(f.translator.state, 'on');
+    assert.ok(peak <= 1, 'after restart only one batch runs at a time, peak ' + peak);
+    for (let i = 0; i < 12; i++) assert.ok(f.translationOf('p' + i), 'p' + i);
+  } finally {
+    f.close();
+  }
+});
+
+test('E3: restart does nothing unless the translator is on', async () => {
+  const f = fixture('<p id="a">Paragraph</p>');
+  try {
+    f.translator.restart();
+    await turn();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.translator.state, 'off');
+  } finally {
+    f.close();
+  }
+});
+
+test('E4: a failure from the old language round does not put the new language into error', async () => {
+  const calls = [];
+  const f = fixture('<p id="a">Paragraph</p>', (texts) => new Promise((resolve, reject) => calls.push({resolve: () => resolve(texts.map(text => '译 ' + text)), reject})));
+  try {
+    f.translator.setLanguage('Français');
+    f.translator.start();
+    await turn();
+    f.translator.setLanguage('English');
+    calls[0].reject(Error('old language failed'));
+    await turn();
+    await turn();
+    assert.equal(f.translator.state, 'on');
+    assert.equal(f.states.at(-1).error, '');
+    calls[1].resolve();
+    await turn();
+    assert.equal(f.translationOf('a').lang, 'en');
+    assert.equal(f.translator.state, 'on');
+  } finally {
+    f.close();
+  }
+});
+
+test('E5: a client-side navigation to a path with the same text does not get cached translations', async () => {
+  const f = fixture('<p id="a">Same paragraph</p>');
+  try {
+    f.translator.start();
+    await wait(30);
+    assert.ok(f.translationOf('a'));
+    f.w.document.getElementById('a').querySelector('[data-local-lens-translation]').remove();
+    f.w.history.pushState({}, '', '/other');
+    f.translator.restart();
+    await wait(30);
+    assert.equal(f.translationOf('a'), null, 'nothing is written on the new page before navigation cleanup');
+  } finally {
+    f.close();
+  }
+});
+
+test('E5: a scan that started before navigation does not insert on the new page', async () => {
+  let release;
+  const f = fixture('<p id="a">Paragraph</p>', texts => new Promise(resolve => { release = () => resolve(texts.map(text => '译 ' + text)); }));
+  try {
+    f.translator.start();
+    await turn();
+    f.w.history.pushState({}, '', '/other');
+    release();
+    await turn();
+    await turn();
+    assert.equal(f.translationOf('a'), null);
   } finally {
     f.close();
   }

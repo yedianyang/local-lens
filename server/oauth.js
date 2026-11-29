@@ -15,6 +15,8 @@ const CLOCK_SKEW_SECONDS = 60;
 const DEFAULT_REFRESH_LIFETIME_SECONDS = 300;
 const RETAINED_FIELDS = ['ext_agent_host_id', 'client_id', 'subject', 'email', 'issuer'];
 
+const KNOWN_ERROR_CODES = new Set(['invalid_grant', 'invalid_client', 'invalid_request', 'unauthorized_client', 'unsupported_grant_type', 'invalid_scope', 'access_denied', 'server_error', 'temporarily_unavailable']);
+function errorCodeLabel(code) { return typeof code === 'string' && KNOWN_ERROR_CODES.has(code) ? code : '其他'; }
 function failure(message, status = 400) {
   return new ServiceError(status, message);
 }
@@ -48,6 +50,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   let generation = 0;
   let attemptGeneration = 0;
   let sessionController = new AbortController();
+  let lastError = null;
 
   function record() { return store.getOAuth() || {}; }
   function assertCurrent(version) {
@@ -67,7 +70,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     if (!response.ok) {
       let code = null;
       try { code = (await readLimitedJSON(response))?.error; } catch {}
-      const detail = [step, `上游状态 ${response.status}`, typeof code === 'string' && /^[\w.-]{1,64}$/.test(code) ? code : ''].filter(Boolean).join('，');
+      const detail = [step, `上游状态 ${response.status}`, typeof code === 'string' && code ? errorCodeLabel(code) : ''].filter(Boolean).join('，');
       // Only the token endpoint's invalid_grant is acted on; callers ignore this flag elsewhere.
       throw Object.assign(failure(`OpenAI 授权请求失败（${detail}），请重新登录。`, 502), {invalidGrant: code === 'invalid_grant'});
     }
@@ -134,8 +137,8 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   }
   function boundAccountMessage() {
     const email = record().email;
-    return email ? `已绑定 ChatGPT 账户 ${email}，不支持切换账户。请使用该账户登录。`
-      : '已绑定其他 ChatGPT 账户，不支持切换账户。请使用原账户登录。';
+    return email ? `已绑定 ChatGPT 账户 ${email}。请使用该账户登录，或先解除绑定。`
+      : '已绑定其他 ChatGPT 账户。请使用原账户登录，或先解除绑定。';
   }
   async function exchange(body) {
     return jsonRequest(TOKEN_URL, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams(body).toString()}, '换取令牌');
@@ -143,10 +146,12 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
   function status() {
     const saved = record();
     // A refresh token alone counts as connected: the next request obtains a usable access token.
-    return {connected: Boolean(saved.refresh_token), email: saved.email || null};
+    const connected = Boolean(saved.refresh_token);
+    return {connected, email: saved.email || null, boundEmail: !connected && saved.email ? saved.email : null, lastError};
   }
   async function start() {
     attemptGeneration++;
+    lastError = null;
     pending = null;
     const saved = record();
     if (!saved.ext_agent_host_id) {
@@ -165,12 +170,28 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     url.search = new URLSearchParams(params).toString();
     return {url: url.href};
   }
+  // The failure reason is kept for the management page and the callback page. It is not secret.
   async function handleCallback(query) {
+    // Only a callback that matches the pending attempt may write lastError, and only while that attempt is still the latest.
+    const attempt = pending;
+    // An expired attempt is stale too: its failure is not recorded.
+    const matched = Boolean(attempt) && typeof query.state === 'string' && query.state === attempt.state && now() - attempt.created <= STATE_LIFETIME;
+    try {
+      const result = await finishCallback(query);
+      lastError = null;
+      return result;
+    } catch (error) {
+      if (!matched || attempt.version !== attemptGeneration) throw error;
+      lastError = error instanceof ServiceError ? error.message : 'ChatGPT 登录失败，请重新登录。';
+      throw error;
+    }
+  }
+  async function finishCallback(query) {
     const attempt = pending;
     if (!attempt || typeof query.state !== 'string' || query.state !== attempt.state) throw failure('OAuth state 无效，请重新登录。');
     pending = null;
     if (now() - attempt.created > STATE_LIFETIME) throw failure('登录已过期，请重新登录。');
-    if (query.error) throw failure(query.error === 'access_denied' ? '已取消 ChatGPT 登录。' : 'ChatGPT 登录失败，请重新登录。');
+    if (query.error) throw failure(query.error === 'access_denied' ? '已取消 ChatGPT 登录。' : `ChatGPT 登录失败（${errorCodeLabel(query.error)}），请重新登录。`);
     const clientId = query.client_id || attempt.clientId;
     if (typeof clientId !== 'string' || !clientId || clientId === 'dynamic_agent_client' || (attempt.clientId && clientId !== attempt.clientId) || typeof query.code !== 'string' || !query.code) throw failure('ChatGPT 注册回调不完整或客户端不匹配。');
     const tokens = await exchange({grant_type: 'authorization_code', client_id: clientId, code: query.code, code_verifier: attempt.verifier, redirect_uri: redirectUri, resource: RESOURCE});
@@ -247,7 +268,8 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     const aborted = new Promise((_, reject) => { onAbort = () => reject(abortError(signal)); signal.addEventListener('abort', onAbort, {once: true}); });
     try { return await Promise.race([shared, aborted]); } finally { signal.removeEventListener('abort', onAbort); aborted.catch(() => {}); }
   }
-  async function logout() {
+  async function endSession(clearLocal) {
+    lastError = null;
     generation++;
     attemptGeneration++;
     pending = null;
@@ -256,7 +278,7 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     sessionController = new AbortController();
     const saved = record();
     // Remove local credentials before network I/O so concurrent requests cannot resume.
-    clearTokens();
+    clearLocal();
     let revoked = !saved.refresh_token;
     if (saved.refresh_token) {
       try {
@@ -266,6 +288,14 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
       } catch { revoked = false; }
     }
     return {connected: false, revoked, ...(revoked ? {} : {warning:'本机已退出，尚未确认远程撤销。可在 ChatGPT 设置中断开此应用。'})};
+  }
+  function logout() { return endSession(clearTokens); }
+  // Unbinding forgets the account and the client registration. Only the host id stays.
+  function unbind() {
+    return endSession(() => {
+      const hostId = record().ext_agent_host_id;
+      store.setOAuth(hostId ? {ext_agent_host_id: hostId} : {});
+    });
   }
   async function models() {
     const version = generation;
@@ -318,5 +348,5 @@ export function createOAuth({store, fetchImpl = fetch, redirectUri = 'http://127
     if (!completed || !output.trim()) throw failure('ChatGPT 响应未完成，请重试。', 502);
     return output;
   }
-  return {status, start, handleCallback, getAccessToken, logout, complete, models};
+  return {status, start, handleCallback, getAccessToken, logout, unbind, complete, models};
 }

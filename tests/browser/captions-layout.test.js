@@ -39,6 +39,9 @@ const HOME = `<!doctype html><html><head><meta charset="utf-8"><title>YouTube</t
 
 // Records translate calls; each call waits until the test resolves or rejects it.
 const HARNESS = `(() => {
+  let changed = [];
+  window.chrome = {storage: {local: {async get() { return {targetLanguage: '简体中文'}; }}, onChanged: {addListener(listener) { changed.push(listener); }}}};
+  window.__setLanguage = value => changed.forEach(listener => listener({targetLanguage: {newValue: value}}, 'local'));
   const cap = window.__cap = {requests: [], states: []};
   cap.controller = LocalLensCaptions.create({
     translate: text => new Promise((resolve, reject) => cap.requests.push({text, resolve, reject})),
@@ -198,7 +201,7 @@ test('an anchor change keeps captions running and keeps the cache', async () => 
   await page.close();
 });
 
-test('moving to another video stops captions', async () => {
+test('moving to another video keeps captions on and translates the new video', async () => {
   const page = await openWatch();
   await page.evaluate(() => window.setCue('Video one'));
   await page.evaluate(() => window.__cap.controller.start());
@@ -209,9 +212,32 @@ test('moving to another video stops captions', async () => {
     history.pushState({}, '', '/watch?v=other0000000');
     document.dispatchEvent(new Event('yt-navigate-finish'));
   });
-  await page.waitForFunction(() => window.__cap.states.at(-1)?.enabled === false);
+  await page.waitForFunction(() => document.querySelector('[data-local-lens-captions]')?.style.display === 'none');
+  assert.equal((await lastState(page)).enabled, true);
   assert.equal((await lastState(page)).available, true);
-  assert.equal(await layerText(page), null);
+  assert.equal(await page.evaluate(() => window.__cap.states.slice(window.__cap.states.findIndex(state => state.enabled)).some(state => state.enabled === false)), false, 'never reported off');
+  // The same cue text on the new video is requested again: the old cache was cleared.
+  await page.evaluate(() => window.setCue('Video one'));
+  await waitForRequests(page, 2);
+  await page.evaluate(() => window.__cap.answer(1, '新视频'));
+  await waitForLayerText(page, '新视频');
+  await page.close();
+});
+
+test('changing the target language translates the same caption again and keeps both languages cached', async () => {
+  const page = await openWatch();
+  await page.evaluate(() => window.setCue('Hello'));
+  await page.evaluate(() => window.__cap.controller.start());
+  await waitForRequests(page, 1);
+  await page.evaluate(() => window.__cap.answer(0, '你好'));
+  await waitForLayerText(page, '你好');
+  await page.evaluate(() => window.__setLanguage('日本語'));
+  await waitForRequests(page, 2);
+  await page.evaluate(() => window.__cap.answer(1, 'こんにちは'));
+  await waitForLayerText(page, 'こんにちは');
+  await page.evaluate(() => window.__setLanguage('简体中文'));
+  await waitForLayerText(page, '你好');
+  assert.equal(await requestCount(page), 2, 'the first language came from the cache');
   await page.close();
 });
 
@@ -378,7 +404,7 @@ window.chrome = {storage: {local: {async get() { return {targetLanguage: '简体
   return {ok: true, data: {notes: []}};
 }}};`;
 
-test('after a video change the switch can be turned on at once and the content script does not turn it off again', async () => {
+test('after a video change the switch stays on and the content script does not turn it off', async () => {
   const page = await openWatch('https://www.youtube.com/watch?v=aaaaaaaaaaa');
   await page.evaluate(CHROME_STUB);
   for (const file of ['core.js', 'captions.js', 'page-translator.js', 'content.js']) await page.evaluate(read('extension/' + file));
@@ -395,14 +421,12 @@ test('after a video change the switch can be turned on at once and the content s
   await waitForLayerText(page, '译文');
   assert.equal(await pressed(), true);
 
-  // Another video: captions.js turns the switch off at yt-navigate-finish.
+  // Another video: the switch stays on and the next video's captions are translated.
   await page.evaluate(() => {
     history.pushState({}, '', '/watch?v=bbbbbbbbbbb');
     document.dispatchEvent(new Event('yt-navigate-finish'));
   });
-  await page.waitForFunction(() => window.__shadows.map(root => root.getElementById('youtube')).find(Boolean).getAttribute('aria-pressed') === 'false');
-  // The user turns it on again before the content script's next poll.
-  assert.equal(await toggle(), 'true');
+  assert.equal(await switchState(), 'true');
   await page.evaluate(() => window.setCue('Second video line'));
   // Longer than the content script's address poll, which must leave the new session alone.
   await page.waitForTimeout(2000);

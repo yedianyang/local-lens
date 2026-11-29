@@ -104,15 +104,32 @@ test('failed current cue can retry after the backoff and settled caption cache s
  const prior=calls;await c.update('cue 0');assert.equal(calls,prior+1);
  await c.update('cue 200');assert.equal(calls,prior+1);
 });
-test('ask model is explicit, blank follows translation model and cloud never inherits an Ollama default',()=>{
- assert.equal(core.requestFor({action:'ask',question:'hello'},{provider:'ollama',model:'qwen3:4b',askModel:'qwen3:0.6b'}).body.model,'qwen3:0.6b');
+test('ask uses the same model as translation and ignores askModel',()=>{
+ assert.equal(core.requestFor({action:'ask',question:'hello'},{provider:'ollama',model:'qwen3:4b',askModel:'qwen3:0.6b'}).body.model,'qwen3:4b');
  assert.equal(core.requestFor({action:'translate',texts:['hello']},{model:'qwen3:4b',askModel:'qwen3:0.6b'}).body.model,'qwen3:4b');
+ assert.equal('askModel' in core.defaults,false);
  for(const provider of ['openai','deepseek','chatgpt']){
   assert.equal(core.requestFor({action:'ask',question:'hello'},{provider,model:'cloud-model'}).body.model,'cloud-model');
-  assert.equal(core.requestFor({action:'ask',question:'hello'},{provider,model:'cloud-model',askModel:''}).body.model,'cloud-model');
  }
 });
-
+test('deleteNote builds a DELETE request for a validated id',()=>{
+ assert.deepEqual(core.requestFor({action:'deleteNote',id:'abc-123'}),{path:'/api/notes/abc-123',method:'DELETE'});
+ for(const id of ['','../x','a/b',undefined,12,'a'.repeat(200)])assert.throws(()=>core.requestFor({action:'deleteNote',id}));
+});
+test('caption cache is keyed by target language',async()=>{
+ let language='简体中文',calls=0;const seen=[];
+ const c=core.captionTranslator(async text=>{calls++;return text+' '+language;},text=>seen.push(text),()=>language);
+ await c.update('hello');assert.equal(calls,1);
+ await c.update('');
+ await c.update('hello');assert.equal(calls,1,'same language is cached');
+ await c.update('');
+ language='日本語';
+ await c.update('hello');assert.equal(calls,2,'another language is requested again');
+ assert.equal(seen.at(-1),'hello 日本語');
+ await c.update('');
+ language='简体中文';
+ await c.update('hello');assert.equal(calls,2,'the first language is still cached');
+});
 test('an older result never replaces a newer one already shown',async()=>{
  const requests=[],seen=[];
  const c=core.captionTranslator(text=>{
@@ -214,4 +231,15 @@ test('translate request prefers the page targetLanguage over stored settings',()
  assert.equal(body({targetLanguage:''},{targetLanguage:'日本語'}),'日本語');
  assert.equal(body({targetLanguage:42},{targetLanguage:'日本語'}),'日本語');
  assert.equal(body({targetLanguage:'x'.repeat(200)},{targetLanguage:'日本語'}),'日本語');
+});
+
+test('a page batch that names its service and model keeps them; an invalid name falls back to storage', () => {
+  const core = globalThis.LocalLensCore;
+  const stored = {provider: 'ollama', model: 'qwen3:8b'};
+  const named = core.requestFor({action: 'translate', texts: ['a'], provider: 'deepseek', model: 'deepseek-chat'}, stored);
+  assert.equal(named.body.provider, 'deepseek');
+  assert.equal(named.body.model, 'deepseek-chat');
+  const bad = core.requestFor({action: 'translate', texts: ['a'], provider: 'evil service', model: 'x'}, stored);
+  assert.equal(bad.body.provider, 'ollama');
+  assert.equal(bad.body.model, 'qwen3:8b');
 });

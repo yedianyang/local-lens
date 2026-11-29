@@ -10,23 +10,28 @@ function popup(stored={},responder=async()=>({ok:true,data:{providers:{},oauth:{
  w.eval(read('core.js'));w.eval(read('reader-entry.js'));w.eval(read('popup.js'));
  return{w,opened,saved,form:w.document.querySelector('form')};
 }
-test('pairing credential is optional in the form and does not masquerade as a model API key',async()=>{
- const p=popup();try{await turn();assert.equal(p.form.elements.serverToken.required,false);const options=Object.fromEntries(Array.from(p.form.elements.provider.options,option=>[option.value,option.textContent]));assert.match(options.chatgpt,/ChatGPT/);assert.doesNotMatch(options.chatgpt,/API Key/);assert.match(options.openai,/OpenAI API/);}finally{p.w.close();}
+test('provider names come from the service list and ChatGPT is not an API-key service',async()=>{
+ const p=popup();try{await turn();const options=Object.fromEntries(Array.from(p.form.elements.provider.options,option=>[option.value,option.textContent]));assert.match(options.chatgpt,/ChatGPT/);assert.doesNotMatch(options.chatgpt,/API Key/);assert.match(options.openai,/OpenAI/);}finally{p.w.close();}
 });
-test('saving without a local pairing credential starts a local consent page rather than demanding a key',async()=>{
- const p=popup();try{await turn();await p.form.onsubmit({preventDefault(){}});assert.equal(p.opened.length,1);const url=new URL(p.opened[0].url);assert.equal(url.origin,'http://127.0.0.1:47821');assert.equal(url.pathname,'/connect.html');assert.equal(new URLSearchParams(url.hash.slice(1)).get('extension'),'a'.repeat(32));assert.ok(!p.opened[0].url.includes('serverToken'));}finally{p.w.close();}
+test('the main action starts a local consent page rather than demanding a key',async()=>{
+ const p=popup();try{await turn();await p.w.document.querySelector('#open-reader').onclick();assert.equal(p.opened.length,1);const url=new URL(p.opened[0].url);assert.equal(url.origin,'http://127.0.0.1:47821');assert.equal(url.pathname,'/connect.html');assert.equal(new URLSearchParams(url.hash.slice(1)).get('extension'),'a'.repeat(32));assert.ok(!p.opened[0].url.includes('serverToken'));}finally{p.w.close();}
 });
 test('signed-in ChatGPT can use its model catalog without asking for an API key',async()=>{
  const p=popup({serverToken:'paired',provider:'chatgpt',model:''},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{},oauth:{connected:true}}}));
  try{await turn();await turn();assert.equal(p.form.elements.model.value,'account-model');assert.match(p.w.document.querySelector('#provider-status').textContent,/已登录/);assert.doesNotMatch(p.w.document.querySelector('#provider-status').textContent,/API Key/);}finally{p.w.close();}
 });
 test('API-key OpenAI choice offers an explicit switch to the signed-in ChatGPT account',async()=>{
- const p=popup({serverToken:'paired',provider:'openai',model:'old-api-model'},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{openai:{configured:false}},oauth:{connected:true}}}));
+ const p=popup({serverToken:'paired',provider:'openai',model:'old-api-model'},async message=>({ok:true,data:message.action==='models'?{models:[{id:'account-model',name:'Account model'}]}:{providers:{ollama:{configured:true},chatgpt:{configured:true},openai:{configured:false}},oauth:{connected:true}}}));
  try{await turn();await turn();const button=p.w.document.querySelector('#use-chatgpt');assert.ok(button);assert.equal(button.hidden,false);button.click();await turn();await turn();assert.equal(p.form.elements.provider.value,'chatgpt');assert.equal(p.form.elements.model.value,'account-model');}finally{p.w.close();}
 });
 test('changing local server starts fresh consent without carrying the old credential to the new service',async()=>{
  const p=popup({serverUrl:'http://127.0.0.1:47821',serverToken:'old-paired',provider:'ollama',model:'qwen3:4b'},async message=>({ok:true,data:message.action==='models'?{models:[]}:{providers:{},oauth:{connected:false}}}));
- try{await turn();await turn();p.form.elements.serverUrl.value='http://127.0.0.1:49999';await p.form.onsubmit({preventDefault(){}});assert.equal(p.opened.length,1);assert.equal(new URL(p.opened[0].url).port,'49999');assert.ok(p.saved.every(s=>!s.serverToken||s.serverToken!=='old-paired'));}finally{p.w.close();}
+ try{
+  await turn();await turn();
+  p.form.elements.serverUrl.value='http://127.0.0.1:49999';p.form.elements.serverUrl.dispatchEvent(new p.w.Event('change',{bubbles:true}));await turn();
+  await p.w.document.querySelector('#open-reader').onclick();
+  assert.equal(p.opened.length,1);assert.equal(new URL(p.opened[0].url).port,'49999');assert.ok(p.saved.every(s=>!s.serverToken||s.serverToken!=='old-paired'));
+ }finally{p.w.close();}
 });
 test('an unpaired popup does not falsely report that the ChatGPT account is logged out',async()=>{
  const p=popup({provider:'chatgpt',model:''});

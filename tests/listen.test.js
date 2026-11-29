@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
+import { once } from 'node:events';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -305,4 +307,42 @@ test('launcher runs npm ci only when express is missing', async () => {
   await fixture.run();
   assert.match(fixture.read('npm.log'), /^ci/m);
   assert.match(fixture.read('open.log'), /http:\/\/127\.0\.0\.1:47821/);
+});
+
+// The translation cache is written on Ctrl+C, quit and a closed terminal.
+test('SIGINT, SIGTERM and SIGHUP flush fresh cache to private data dir before exiting', async t => {
+  if (!(await portIsFree())) return t.skip('port 47821 is in use on this machine');
+  const mock = createHttpServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/tags') { res.end(JSON.stringify({ models: [] })); return; }
+    res.end(JSON.stringify({ message: { content: JSON.stringify({ translations: ['译文'] }) }, done_reason: 'stop' }));
+  });
+  mock.listen(0, '127.0.0.1');
+  await once(mock, 'listening');
+  t.after(() => new Promise(resolve => { mock.close(resolve); mock.closeAllConnections(); }));
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'local-lens-signal-'));
+    const file = join(dataDir, 'translations.json');
+    const child = spawn(process.execPath, [join(root, 'server/listen.js')], { env: { ...process.env, LOCAL_LENS_DATA_DIR: dataDir }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const exited = once(child, 'close');
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const started = await Promise.race([once(child.stdout, 'data').then(([data]) => String(data)), exited.then(() => '')]);
+    assert.match(started, /Local Lens: /, stderr);
+    try {
+      const base = 'http://127.0.0.1:47821';
+      const { token } = await (await fetch(base + '/api/bootstrap')).json();
+      const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+      const config = await fetch(base + '/api/config', { method: 'PUT', headers, body: JSON.stringify({ providers: { ollama: { baseUrl: 'http://127.0.0.1:' + mock.address().port } } }) });
+      assert.equal(config.status, 200);
+      const translated = await fetch(base + '/api/translate', { method: 'POST', headers, body: JSON.stringify({ provider: 'ollama', model: 'm', texts: ['line'], targetLanguage: 'zh' }) });
+      assert.deepEqual(await translated.json(), { translations: ['译文'] });
+      assert.equal(existsSync(file), false);
+      child.kill(signal);
+      assert.deepEqual(await exited, [0, null]);
+      assert.deepEqual(Object.values(JSON.parse(readFileSync(file, 'utf8'))).map(entry => entry.text), ['译文']);
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  }
 });

@@ -25,7 +25,14 @@ server.once('error', error => {
 });
 server.listen(port, host, () => {
   try {
-    server.on('request', createApp({ dataDir, oauthFactory: createOAuth }));
+    const app = createApp({ dataDir, oauthFactory: createOAuth });
+    server.on('request', app);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.once(signal, () => {
+        try { app.locals.flushTranslations(); } catch {}
+        process.exit(0);
+      });
+    }
   } catch (error) {
     // The store explains damaged data files itself; system errors only carry Node's English text.
     if (error.code) {

@@ -63,7 +63,9 @@ test('API keys are trimmed, validated and can be cleared', async t => {
   });
   assert.equal((await request('/api/config', { providers: { openai: { apiKey: '  sk-test \n' } } }, 'PUT')).status, 200);
   await request('/api/ask', { ...askBody, provider: 'openai', model: 'gpt-4.1-mini' });
-  assert.equal(calls[0], 'Bearer sk-test');
+  // calls[0] is the Ollama probe the config answer makes; it has no credentials.
+  assert.equal(calls[0], undefined);
+  assert.equal(calls[1], 'Bearer sk-test');
 
   for (const apiKey of ['sk-中文', 'sk-a\tb', 'sk-é']) {
     const response = await request('/api/config', { providers: { openai: { apiKey } } }, 'PUT');
@@ -265,8 +267,8 @@ test('only POST /api/notes accepts request bodies above 256 KiB', async t => {
 
 test('Ollama 404: only the JSON error field names a missing model, blank tag names cannot confirm, and the body read stops at 4 KiB', async () => {
   const { createServer } = await import('node:http');
-  const { complete } = await import('../server/providers.js');
-  const ask = baseUrl => complete({ provider: 'ollama', model: 'qwen3:4b', messages: [{ role: 'user', content: 'hi' }], config: { providers: { ollama: { baseUrl } } }, fetchImpl: fetch, timeoutMs: 5000 })
+  const { create } = await import('../server/llm/ollama.js');
+  const ask = baseUrl => create({ baseUrl }, { fetchImpl: fetch, timeoutMs: 5000 }).complete({ model: 'qwen3:4b', messages: [{ role: 'user', content: 'hi' }] })
     .then(() => null, error => error.message);
   const serve = handler => new Promise(resolve => { const server = createServer(handler).listen(0, '127.0.0.1', () => resolve(server)); });
   const misleading = JSON.stringify({ error: 'model registry route not found', example: 'model "qwen3:4b" not found' });

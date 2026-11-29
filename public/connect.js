@@ -22,12 +22,16 @@
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
     show('busy', '');
+    // Two failures need two different fixes, so they get two different messages.
+    let failure = '扩展没响应';
     try {
       if (!globalThis.chrome?.runtime?.sendMessage) throw new Error();
+      failure = '取连接码失败';
       const response = await fetch('/api/bootstrap', {credentials:'same-origin', signal:AbortSignal.timeout(10000)});
       if (!response.ok) throw new Error();
       const {token} = await response.json();
       if (typeof token !== 'string' || !token || token.length > 4096) throw new Error();
+      failure = '扩展没响应';
       await new Promise((resolve,reject) => {
         const timeout = setTimeout(() => reject(new Error()), 10000);
         try {
@@ -43,7 +47,7 @@
       button.textContent = '已连接';
     } catch {
       button.removeAttribute('aria-busy');
-      show('error', '连接失败，确认扩展已启用后重试');
+      show('error', failure);
       button.textContent = '重试连接';
       button.disabled = false;
     }

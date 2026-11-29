@@ -374,10 +374,19 @@ input::placeholder { color: var(--ink-3); }
 .field-state[data-tone="warn"] { color: var(--warning); }
 .field-state[data-tone="ok"] { color: var(--accent); }
 
-.form-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.state-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--s2);
+}
+
+.state-row[hidden],
+.state-row:has(.field-state:empty):has(#provider-action[hidden]) { display: none; }
+
+.state-row .secondary {
+  min-height: 32px;
+  padding: 0 var(--s3);
 }
 
 #status {

@@ -72,6 +72,15 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
       server.config = { ...server.config, oauth: { connected: false } };
       return reply({ ok: true, revoked: false, warning: server.logoutWarning });
     }
+    if (method === 'POST' && path === '/api/oauth/unbind') {
+      server.config = { ...server.config, oauth: { connected: false, email: null, boundEmail: null, lastError: null } };
+      return reply({ ok: true, connected: false, revoked: !server.unbindWarning, warning: server.unbindWarning });
+    }
+    if (method === 'DELETE' && path === '/api/translations') {
+      server.config = { ...server.config, translationCache: { entries: 0 } };
+      return reply({ ok: true });
+    }
+    if (method === 'DELETE' && path.startsWith('/api/providers/')) return reply({ ok: true });
     if (method === 'POST' && path === '/api/oauth/start') return reply({ url: 'https://auth.openai.com/oauth/authorize?x=1' });
     throw new Error(`unexpected request ${method} ${path}`);
   };
@@ -413,17 +422,373 @@ test('a failed DELETE does not hide the undo entry of another pending delete, an
   h.dom.window.close();
 });
 
-test('a refresh message does not hide the undo entry', async () => {
-  const h = await setupDashboard();
+test('another message does not hide the undo entry', async () => {
+  const h = await setupDashboard({ config: { providers: {}, oauth: { connected: true } } });
   h.deleteButton('第一条笔记').click();
   await settle();
-  h.$('#refresh').click();
+  h.$('#oauth-logout').click();
   await settle();
   assert.ok(h.$('#toast-action'), 'undo still offered');
-  assert.match(h.$('#toast').textContent, /已刷新/);
+  assert.match(h.$('#toast').textContent, /已退出/);
   h.$('#toast-action').click();
   await settle();
   assert.deepEqual(h.noteTexts(), ['第一条笔记', '第二条笔记']);
   assert.equal(h.count('DELETE', '/api/notes/n1'), 0);
+  h.dom.window.close();
+});
+
+const richConfig = () => ({
+  providers: {
+    ollama: { kind: 'ollama', name: 'Ollama', configured: true, baseUrl: 'http://127.0.0.1:11434', reachable: true, modelCount: 3 },
+    chatgpt: { kind: 'chatgpt', name: 'ChatGPT', configured: false },
+    deepseek: { kind: 'openai-compatible', name: 'DeepSeek', configured: true, preset: 'deepseek' },
+    openai: { kind: 'openai-compatible', name: 'OpenAI', configured: false, preset: 'openai' },
+    'custom-router': { kind: 'openai-compatible', name: 'Router', configured: true, baseUrl: 'https://openrouter.ai/api/v1' }
+  },
+  oauth: { connected: false, email: null, boundEmail: null, lastError: null }
+});
+const cardIds = h => [...h.w.document.querySelectorAll('.provider')].map(card => card.id);
+const putBodies = h => h.requests.filter(r => r.method === 'PUT' && r.path === '/api/config').map(r => JSON.parse(r.body));
+
+test('the page has no connection code area, refresh button or manual pairing fields', async () => {
+  const h = await setupDashboard();
+  for (const selector of ['#pair-token', '#server-address', '#copy-token', '#toggle-token', '.pairing', '#refresh']) {
+    assert.equal(h.$(selector), null, selector);
+  }
+  assert.equal(h.$('nav button[data-tab="connect"]').textContent.trim(), '服务');
+  assert.equal(h.$('#connect h1').textContent, '服务');
+  h.dom.window.close();
+});
+
+test('provider cards follow the order of /api/config, custom services included', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  assert.deepEqual(cardIds(h), ['provider-ollama', 'provider-chatgpt', 'provider-deepseek', 'provider-openai', 'provider-custom-router']);
+  assert.equal(h.$('#provider-custom-router h2').textContent, 'Router');
+  assert.equal(h.$('#provider-custom-router [name=name]').value, 'Router');
+  assert.equal(h.$('#provider-custom-router [name=baseUrl]').value, 'https://openrouter.ai/api/v1');
+  assert.deepEqual([...h.w.document.querySelectorAll('#deepseek-form input')].map(i => i.name), ['apiKey']);
+  assert.equal(h.$('#ollama-status').textContent, '3 个模型');
+  assert.equal(h.$('#deepseek-status').textContent, '已保存');
+  assert.equal(h.$('#openai-status').textContent, '未配置');
+  h.dom.window.close();
+});
+
+test('Ollama that cannot be reached says so', async () => {
+  const config = richConfig();
+  config.providers.ollama = { ...config.providers.ollama, reachable: false, modelCount: undefined };
+  const h = await setupDashboard({ config });
+  assert.equal(h.$('#ollama-status').textContent, '无法连接');
+  h.dom.window.close();
+});
+
+test('only the four built-in cards show when the config lists no custom service', async () => {
+  const h = await setupDashboard();
+  assert.deepEqual(cardIds(h), ['provider-ollama', 'provider-chatgpt', 'provider-deepseek', 'provider-openai']);
+  h.dom.window.close();
+});
+
+test('adding a service sends name, address and key under a new custom id', async () => {
+  const h = await setupDashboard();
+  const form = h.$('#add-form');
+  form.querySelector('[name=name]').value = ' My Router ';
+  form.querySelector('[name=baseUrl]').value = ' https://openrouter.ai/api/v1 ';
+  form.querySelector('[name=apiKey]').value = ' sk-x ';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  const [body] = putBodies(h);
+  const [id] = Object.keys(body.providers);
+  assert.match(id, /^custom-[a-z0-9-]{1,25}$/);
+  assert.deepEqual(body.providers[id], { name: 'My Router', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-x' });
+  assert.equal(form.querySelector('[name=name]').value, '');
+  assert.equal(form.querySelector('[name=apiKey]').value, '');
+  h.dom.window.close();
+});
+
+test('adding a service needs a name and an address and picks an id that is not taken', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  const form = h.$('#add-form');
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(h.count('PUT', '/api/config'), 0);
+  assert.equal(h.$('#toast').hidden, false);
+  form.querySelector('[name=name]').value = 'Router';
+  form.querySelector('[name=baseUrl]').value = 'http://localhost:1234/v1';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  const [body] = putBodies(h);
+  const [id] = Object.keys(body.providers);
+  assert.notEqual(id, 'custom-router');
+  assert.match(id, /^custom-router-[a-z0-9]{4,}$/);
+  assert.deepEqual(body.providers[id], { name: 'Router', baseUrl: 'http://localhost:1234/v1' });
+  h.dom.window.close();
+});
+
+test('a custom service can be edited; a blank key is left out so the saved key stays', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  const form = h.$('#custom-router-form');
+  form.querySelector('[name=name]').value = 'Router 2';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  assert.deepEqual(putBodies(h)[0], { providers: { 'custom-router': { name: 'Router 2', baseUrl: 'https://openrouter.ai/api/v1' } } });
+  form.querySelector('[name=apiKey]').value = ' sk-new ';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  assert.deepEqual(putBodies(h)[1].providers['custom-router'].apiKey, 'sk-new');
+  h.dom.window.close();
+});
+
+test('deleting a custom service hides its card, can be undone and sends DELETE after 5 seconds', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  const remove = () => h.$('#provider-custom-router .danger-text');
+  remove().click();
+  await settle();
+  assert.equal(h.$('#provider-custom-router').hidden, true);
+  assert.ok(h.$('#toast-action'));
+  assert.equal(h.count('DELETE', '/api/providers/custom-router'), 0);
+  h.$('#toast-action').click();
+  await settle();
+  assert.equal(h.$('#provider-custom-router').hidden, false);
+  await h.advance(10000);
+  assert.equal(h.count('DELETE', '/api/providers/custom-router'), 0);
+  remove().click();
+  await settle();
+  await h.advance(4999);
+  assert.equal(h.count('DELETE', '/api/providers/custom-router'), 0);
+  h.server.config = { ...richConfig(), providers: Object.fromEntries(Object.entries(richConfig().providers).filter(([id]) => id !== 'custom-router')) };
+  await h.advance(1);
+  assert.equal(h.count('DELETE', '/api/providers/custom-router'), 1);
+  assert.equal(h.$('#provider-custom-router'), null);
+  h.dom.window.close();
+});
+
+test('a failed service delete brings the card back with the error', async () => {
+  const h = await setupDashboard({ config: richConfig(), routes: { 'DELETE /api/providers/custom-router': async () => ({ ok: false, json: async () => ({ error: '删除失败了' }) }) } });
+  h.$('#provider-custom-router .danger-text').click();
+  await settle();
+  await h.advance(5000);
+  assert.equal(h.$('#provider-custom-router').hidden, false);
+  assert.match(h.$('#toast').textContent, /删除失败了/);
+  h.dom.window.close();
+});
+
+test('leaving the page abandons a pending service delete', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  h.$('#provider-custom-router .danger-text').click();
+  await settle();
+  h.w.dispatchEvent(new h.w.Event('pagehide'));
+  await settle();
+  await h.advance(10000);
+  assert.equal(h.count('DELETE', '/api/providers/custom-router'), 0);
+  assert.equal(h.$('#provider-custom-router').hidden, false);
+  h.dom.window.close();
+});
+
+test('two adds of the same name use different ids even when the list was not refreshed', async () => {
+  const h = await setupDashboard();
+  const form = h.$('#add-form');
+  for (let n = 0; n < 2; n++) {
+    form.querySelector('[name=name]').value = 'Router';
+    form.querySelector('[name=baseUrl]').value = 'http://localhost:1234/v1';
+    form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+    await settle();
+  }
+  const ids = putBodies(h).map(body => Object.keys(body.providers)[0]);
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+  h.dom.window.close();
+});
+
+test('unbinding shows the revoke warning the server returns', async () => {
+  const config = richConfig();
+  config.oauth = { connected: true, email: 'me@example.com', boundEmail: 'me@example.com', lastError: null };
+  const h = await setupDashboard({ config });
+  h.server.unbindWarning = '令牌未能撤销';
+  h.$('#oauth-unbind').click();
+  await settle();
+  h.$('#oauth-unbind').click();
+  await settle();
+  assert.equal(h.$('#toast').textContent, '令牌未能撤销');
+  assert.equal(h.$('#oauth-status').textContent, '令牌未能撤销');
+  h.dom.window.close();
+});
+
+test('the bound email and the last sign-in failure show on the ChatGPT card', async () => {
+  const config = richConfig();
+  config.oauth = { connected: false, email: null, boundEmail: 'me@example.com', lastError: '授权码已过期' };
+  const h = await setupDashboard({ config });
+  assert.match(h.$('#oauth-status').textContent, /me@example\.com/);
+  assert.equal(h.$('#oauth-error').textContent, '授权码已过期');
+  assert.equal(h.$('#oauth-unbind').hidden, false);
+  h.server.config = { ...config, oauth: { connected: false, boundEmail: null, lastError: null } };
+  h.w.dispatchEvent(new h.w.Event('focus'));
+  await settle();
+  assert.equal(h.$('#oauth-error').textContent, '');
+  assert.equal(h.$('#oauth-error').hidden, true);
+  assert.match(h.$('#oauth-status').textContent, /尚未登录/);
+  assert.equal(h.$('#oauth-unbind').hidden, true);
+  h.dom.window.close();
+});
+
+test('unbinding needs a second click within 3 seconds', async () => {
+  const config = richConfig();
+  config.oauth = { connected: true, email: 'me@example.com', boundEmail: 'me@example.com', lastError: null };
+  const h = await setupDashboard({ config });
+  const button = h.$('#oauth-unbind');
+  assert.equal(button.textContent, '解除绑定');
+  button.click();
+  await settle();
+  assert.equal(button.textContent, '确认解除');
+  assert.equal(h.count('POST', '/api/oauth/unbind'), 0);
+  await h.advance(3000);
+  assert.equal(button.textContent, '解除绑定');
+  button.click();
+  await settle();
+  await h.advance(2999);
+  assert.equal(button.textContent, '确认解除');
+  button.click();
+  await settle();
+  assert.equal(h.count('POST', '/api/oauth/unbind'), 1);
+  assert.match(h.$('#oauth-status').textContent, /尚未登录/);
+  assert.equal(h.$('#oauth-unbind').hidden, true);
+  h.dom.window.close();
+});
+
+test('clearing translations shows the count and needs a second click within 3 seconds', async () => {
+  const config = { ...richConfig(), translationCache: { entries: 42 } };
+  const h = await setupDashboard({ config });
+  const button = h.$('#cache-clear');
+  assert.equal(h.$('#cache-count').textContent, '42');
+  assert.equal(button.textContent, '清空译文');
+  button.click();
+  await settle();
+  assert.equal(button.textContent, '确认清空');
+  assert.equal(h.count('DELETE', '/api/translations'), 0);
+  await h.advance(3000);
+  assert.equal(button.textContent, '清空译文');
+  button.click();
+  await settle();
+  await h.advance(2999);
+  assert.equal(button.textContent, '确认清空');
+  button.click();
+  await settle();
+  assert.equal(h.count('DELETE', '/api/translations'), 1);
+  assert.equal(h.$('#cache-count').textContent, '0');
+  assert.equal(button.textContent, '清空译文');
+  h.dom.window.close();
+});
+
+test('opening with #provider-<id> scrolls to and focuses that card', async () => {
+  const scrolled = [];
+  const virtualConsole = new VirtualConsole();
+  const dom = new JSDOM(pageHtml, { url: 'http://127.0.0.1:47821/#provider-custom-router', runScripts: 'outside-only', virtualConsole });
+  const w = dom.window;
+  w.Element.prototype.scrollIntoView = function scrollIntoView() { scrolled.push(this.id); };
+  w.fetch = async path => ({ ok: true, json: async () => {
+    if (path === '/api/bootstrap') return { token: 'test' };
+    if (path === '/api/config') return richConfig();
+    if (path === '/api/notes') return { notes: [] };
+    throw new Error('unexpected request');
+  } });
+  await new vm.Script(`(async()=>{${appSource}\n})()`).runInContext(dom.getInternalVMContext());
+  await settle();
+  assert.deepEqual(scrolled, ['provider-custom-router']);
+  assert.equal(w.document.activeElement.id, 'provider-custom-router');
+  dom.window.close();
+});
+
+test('the top bar names the local service and retries when it is down', async () => {
+  let up = false;
+  const h = await setupDashboard({ bootstrap: async () => (up ? { ok: true, json: async () => ({ token: 'test' }) } : { ok: false, json: async () => ({}) }) });
+  await settle();
+  const bar = h.$('#connection');
+  assert.equal(bar.dataset.state, 'error');
+  assert.match(bar.textContent, /本地服务/);
+  assert.equal(bar.disabled, false);
+  up = true;
+  bar.click();
+  await settle();
+  assert.equal(bar.dataset.state, 'connected');
+  assert.match(bar.textContent, /本地服务/);
+  assert.equal(bar.disabled, true);
+  assert.ok(h.$('#provider-ollama'));
+  h.dom.window.close();
+});
+
+test('a 401 fetches a new connection code and retries the request once', async () => {
+  const h = await setupDashboard();
+  const tokens = [];
+  const original = h.w.fetch;
+  let first = true;
+  h.w.fetch = async (path, options = {}) => {
+    if (path === '/api/config' && !options.method) {
+      tokens.push(options.headers?.Authorization);
+      if (first) { first = false; return { ok: false, status: 401, json: async () => ({ error: '连接码无效' }) }; }
+    }
+    if (path === '/api/bootstrap') return { ok: true, json: async () => ({ token: 'fresh' }) };
+    return original(path, options);
+  };
+  h.w.dispatchEvent(new h.w.Event('focus'));
+  await settle();
+  assert.deepEqual(tokens, ['Bearer test', 'Bearer fresh']);
+  assert.equal(h.$('#connection').dataset.state, 'connected');
+  h.dom.window.close();
+});
+
+test('a 401 that persists is reported, not retried forever', async () => {
+  const h = await setupDashboard();
+  let configCalls = 0;
+  const original = h.w.fetch;
+  h.w.fetch = async (path, options = {}) => {
+    if (path === '/api/config' && !options.method) { configCalls++; return { ok: false, status: 401, json: async () => ({ error: '连接码无效' }) }; }
+    return original(path, options);
+  };
+  h.w.dispatchEvent(new h.w.Event('focus'));
+  await settle();
+  assert.equal(configCalls, 2);
+  assert.equal(h.$('#connection').dataset.state, 'error');
+  h.dom.window.close();
+});
+
+test('the Ollama address is filled once and is not overwritten by later refreshes', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  const input = h.$('#ollama-form [name=baseUrl]');
+  assert.equal(input.value, 'http://127.0.0.1:11434');
+  input.value = 'http://127.0.0.1:9999';
+  const form = h.$('#deepseek-form');
+  form.querySelector('[name=apiKey]').value = 'sk-1';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(input.value, 'http://127.0.0.1:9999');
+  h.dom.window.close();
+});
+
+test('saving reports success even when reading notes fails afterwards', async () => {
+  const h = await setupDashboard({ config: richConfig() });
+  const original = h.w.fetch;
+  h.w.fetch = async (path, options = {}) => path === '/api/notes' && !options.method
+    ? { ok: false, json: async () => ({ error: '读取笔记失败' }) }
+    : original(path, options);
+  const form = h.$('#deepseek-form');
+  form.querySelector('[name=apiKey]').value = 'sk-1';
+  form.dispatchEvent(new h.w.Event('submit', { cancelable: true }));
+  await settle();
+  assert.equal(h.$('#toast').textContent, '已保存');
+  h.dom.window.close();
+});
+
+test('coming back reads notes again only while the notes tab is open', async () => {
+  const h = await setupDashboard();
+  const before = h.count('GET', '/api/notes');
+  h.w.dispatchEvent(new h.w.Event('focus'));
+  await settle();
+  assert.equal(h.count('GET', '/api/notes'), before);
+  h.$('nav button[data-tab="notes"]').click();
+  await settle();
+  const opened = h.count('GET', '/api/notes');
+  h.server.notes = [...sampleNotes(), { id: 'n3', text: '扩展新存的', createdAt: '2026-11-03T00:00:00Z', url: 'https://example.com/c' }];
+  h.w.dispatchEvent(new h.w.Event('focus'));
+  await settle();
+  assert.equal(h.count('GET', '/api/notes'), opened + 1);
+  assert.deepEqual(h.noteTexts(), ['第一条笔记', '第二条笔记', '扩展新存的']);
   h.dom.window.close();
 });

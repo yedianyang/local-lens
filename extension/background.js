@@ -4,6 +4,7 @@ const REQUEST_TIMEOUT=200000;
 const STREAMED_ACTIONS=new Set(['translate','ask']);
 // Abort controllers of in-flight requests, keyed by tab, frame and the content script's requestId.
 const inflight=new Map();
+const RECONNECT_MESSAGE='连接已失效，请重新连接。';
 const requestKey=(sender,requestId)=>`${sender.tab?.id}:${sender.frameId}:${requestId}`;
 
 // An error that keeps the HTTP status, so the popup can tell a rejected pairing from other failures.
@@ -58,6 +59,8 @@ async function readResponse(response,signal){
     throw Error('本地服务连接中断，请重试');
   }
   let data;
+  // A successful delete may answer with no body at all.
+  if(response.ok&&!text.trim())return{};
   try{data=JSON.parse(text);}catch{
     if(response.ok)throw Error('本地服务返回了不完整的数据');
     data={};
@@ -69,8 +72,8 @@ async function relay(message,signal){
   const settingsRequest=['config','models'].includes(message.action);
   const config=await chrome.storage.local.get({...core.defaults,serverToken:''});
   const base=core.serverBase(config.serverUrl);
-  if(!config.serverToken)throw Error('请点击扩展图标中的“连接本机服务”完成配对，无需 API Key');
-  if(message.action==='models'&&!['ollama','chatgpt','openai','deepseek'].includes(message.provider))throw Error('模型服务无效');
+  if(!config.serverToken)throw Object.assign(Error(RECONNECT_MESSAGE),{reconnect:true});
+  if(message.action==='models'&&!core.isServiceId(message.provider))throw Error('模型服务无效');
   const request=settingsRequest
     ?{path:message.action==='config'?'/api/config':'/api/models?provider='+encodeURIComponent(message.provider),method:'GET'}
     :core.requestFor(message,config);
@@ -92,7 +95,13 @@ function failure(error,signal){
   if(signal.reason==='cancelled')return{ok:false,cancelled:true,error:'已取消'};
   if(signal.reason==='timeout')return{ok:false,error:'模型响应超时，请重试'};
   const status=Number.isInteger(error?.status)?{status:error.status}:{};
-  return{ok:false,...status,error:error?.message==='Failed to fetch'?'无法连接本地服务，请启动服务后重试':String(error?.message||error)};
+  if(error?.reconnect||error?.status===401||error?.status===403)return{ok:false,...status,reconnect:true,error:RECONNECT_MESSAGE};
+  if(error?.message==='Failed to fetch')return{ok:false,offline:true,error:'无法连接本地服务，请启动服务后重试'};
+  return{ok:false,...status,error:String(error?.message||error)};
+}
+async function openConnectPage(){
+  const config=await chrome.storage.local.get(core.defaults);
+  await chrome.tabs.create({url:core.serverBase(config.serverUrl)+'/connect.html#'+new URLSearchParams({extension:chrome.runtime.id})});
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   // Accept extension-owned isolated worlds only, never a page bridge.
@@ -102,9 +111,17 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     respond({ok:true});
     return false;
   }
+  if(message?.action==='reconnect'){
+    // Only the popup and content scripts in web pages may ask. Other extension pages may not.
+    const fromPopup=sender.url===`chrome-extension://${chrome.runtime.id}/popup.html`;
+    const fromContent=Boolean(sender.tab)&&!String(sender.url||'').startsWith('chrome-extension://');
+    if(!fromPopup&&!fromContent)return false;
+    openConnectPage().then(()=>respond({ok:true}),error=>respond({ok:false,error:String(error?.message||error)}));
+    return true;
+  }
   const settingsRequest=['config','models'].includes(message?.action);
   if(settingsRequest&&sender.url!==`chrome-extension://${chrome.runtime.id}/popup.html`)return false;
-  if(!settingsRequest&&!['translate','ask','notes','saveNote'].includes(message?.action)) return false;
+  if(!settingsRequest&&!['translate','ask','notes','saveNote','deleteNote'].includes(message?.action)) return false;
   // Register before the first await, so a cancel that arrives early still finds the request.
   const controller=new AbortController();
   const key=typeof message.requestId==='string'?requestKey(sender,message.requestId):null;
@@ -118,6 +135,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     });
   return true;
 });
+async function closePairingTab(tabId){
+  const config=await chrome.storage.local.get(core.defaults);
+  const tab=await chrome.tabs.get(tabId);
+  const page=new URL(tab.url);
+  if(page.origin===core.serverBase(config.serverUrl)&&page.pathname==='/connect.html')await chrome.tabs.remove(tabId);
+}
 chrome.runtime.onMessageExternal?.addListener((message,sender,respond)=>{
  (async()=>{
   if(message?.action!=='pair'||!sender.tab)throw Error('不允许的连接请求');
@@ -135,7 +158,12 @@ chrome.runtime.onMessageExternal?.addListener((message,sender,respond)=>{
    await chrome.storage.local.set({serverUrl:expected,serverToken:message.token});
    return{ok:true};
   }finally{clearTimeout(timer);}
- })().then(respond,()=>respond({ok:false,error:'无法完成本机连接，请重新打开扩展的连接页再试。'}));
+ })().then(result=>{
+  respond(result);
+  // The pairing tab has done its job.
+  // Only when the tab still shows the pairing page, not somewhere the user went meanwhile.
+  closePairingTab(sender.tab.id).catch(()=>{});
+ },()=>respond({ok:false,error:'无法完成本机连接，请重新打开扩展的连接页再试。'}));
  return true;
 });
 
@@ -143,8 +171,24 @@ chrome.runtime.onMessageExternal?.addListener((message,sender,respond)=>{
 if(chrome.contextMenus){
  const menuCommands={'local-lens-open':'open','local-lens-page':'translatePage','local-lens-selection':'translateSelection'};
  let menuRegistration=Promise.resolve();
+ // Runs inside the page. Shows one short line for a few seconds.
+ const showTip=({toast})=>{
+  const id='local-lens-tip';
+  document.getElementById(id)?.remove();
+  const tip=document.createElement('div');
+  tip.id=id;tip.setAttribute('role','status');tip.textContent=toast;
+  tip.style.cssText='position:fixed;z-index:2147483647;right:16px;bottom:16px;max-width:320px;padding:10px 14px;border-radius:10px;background:#1f1f1f;color:#fff;font:13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3)';
+  document.documentElement.append(tip);
+  setTimeout(()=>tip.remove(),5000);
+ };
+ const tipInPage=async(tabId,message)=>{
+  if(!Number.isInteger(tabId))return;
+  // Pages that refuse injection keep only the badge and title.
+  try{await chrome.scripting.executeScript({target:{tabId},func:showTip,args:[{toast:message}]});}catch{}
+ };
  const report=async(tabId,error)=>{
   const target=Number.isInteger(tabId)?{tabId}:{};
+  if(error)await tipInPage(tabId,error.message);
   await chrome.action.setBadgeText({...target,text:error?'!':''});
   await chrome.action.setTitle({...target,title:error?'Local Lens：'+error.message:'打开 Local Lens'});
  };

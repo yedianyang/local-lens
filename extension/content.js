@@ -19,7 +19,6 @@
   // Errors keep one readable sentence: what went wrong and, where there is one, what to do.
   const TEXT = {
     ready: '',
-    pageProgress: '',
     pageDone: (done, skipped) => skipped ? `${skipped} 段未翻译` : '',
     pageOff: '',
     pageError: message => message,
@@ -34,8 +33,6 @@
     noteEmpty: '没有可记下的内容',
     noteSaved: '已记下',
     noAnswer: '没有可记下的回答',
-    loadingNotes: '',
-    notesCount: '',
     noteSource: '来源',
     exported: '已导出',
     searchEmpty: '没有可搜索的文字',
@@ -44,15 +41,22 @@
     noCaptions: '未找到字幕，先打开播放器字幕',
     captionError: message => message,
     disconnected: '扩展连接中断，请重新打开浮窗',
+    reconnect: '连接已失效，请重新连接。',
     cancelled: '已取消',
-    staleReader: '网页已切换，请重新打开翻译。',
+    staleReader: '网页已切换，请重新打开。',
     badCommand: '不支持的阅读操作',
     fold: '折叠',
     unfold: '展开',
     error: message => message,
+    noteDeleted: '已删除',
+    retry: '重试',
+    deleteNote: '删除',
+    undo: '撤销',
+    removeContext: '去掉选文',
   };
   // Keys whose text is a confirmation; everything not listed here and not empty reads as an error.
   const TONE = {pageDone: 'info', noteSaved: 'ok', exported: 'ok'};
+  const UNDO_MS = 5000;
   const explainPrompt = language => `请用${language}直接解释所选词语、短语或段落。若只选中了一个词，请说明常见词义与用法。`;
 
   // Design tokens shared by the panel and the selection card. Each shadow root gets its own copy.
@@ -94,6 +98,7 @@
   host.style.cssText = 'all:initial!important;position:fixed!important;display:block!important;right:16px!important;top:72px!important;z-index:2147483647!important';
   const shadow = host.attachShadow({mode: 'closed'});
   const ICON_FOLD = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4"/></svg>';
+  const ICON_NOTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8v11H4zM6 6h4M6 8.5h4"/></svg>';
   const ICON_CLOSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
   shadow.innerHTML = `<style>${TOKENS}
  .panel{width:min(336px,calc(100vw - 32px));max-height:calc(100vh - 88px);overflow:auto;overscroll-behavior:contain;
@@ -132,6 +137,7 @@
  nav{display:flex;gap:var(--s1);padding-top:var(--s2);border-top:1px solid var(--line)}
  nav button{flex:1;color:var(--ink-2)}
  nav button[aria-selected=true]{color:var(--ink);background:var(--surface)}
+ .meta{max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ink-3)}
  .count{font-size:12px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--ink-3)}
  .count:empty{display:none}
  [role=tabpanel]{display:flex;flex-direction:column;gap:var(--s2);animation:lens-in var(--motion-state)}
@@ -162,13 +168,26 @@
  #status{margin:0 var(--s4) var(--s4);padding:var(--s2) var(--s3);border-radius:var(--r-sm);font-size:12px;line-height:1.5;
   font-variant-numeric:tabular-nums;overflow-wrap:anywhere;background:var(--danger-soft);color:var(--danger);animation:lens-in var(--motion-micro)}
  #status:empty{display:none}
+ #notice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:0 var(--s4) var(--s4)}
+ #notice #status{flex:1 1 100%;margin:0}
+ #noticeActions{display:flex;gap:var(--s1)}
+ .context{display:flex;align-items:center;gap:var(--s1);min-width:0;padding-left:var(--s3);border-radius:var(--r-md);background:var(--accent-soft);color:var(--accent);font-size:13px}
+ .context span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .context button{min-height:32px;min-width:32px;padding:0;color:inherit}
+ #noteList article{position:relative}
+ article .delete{align-self:flex-start;min-height:32px;padding:0 var(--s2);margin-left:calc(var(--s2) * -1);color:var(--ink-3);font-size:12px;font-weight:400}
+ article .delete:hover{color:var(--danger)}
+ .empty{display:flex;justify-content:center;padding:var(--s5) 0;color:var(--ink-3)}
+ .empty svg{width:32px;height:32px;stroke-width:1.4}
+ #undoBar{display:flex;align-items:center;justify-content:space-between;padding-left:var(--s3);border-radius:var(--r-md);background:var(--surface);color:var(--ink-2);font-size:13px;animation:lens-in var(--motion-micro)}
+ #undo{color:var(--accent);font-weight:600}
  #status[data-tone=ok]{background:var(--accent-soft);color:var(--accent)}
  #status[data-tone=info]{background:var(--surface);color:var(--ink-2)}
  .collapsed{width:auto}
- .collapsed main,.collapsed #status{display:none}
+ .collapsed main,.collapsed #notice{display:none}
  </style>
 <section class="panel" aria-label="Local Lens" data-page="off">
- <header><span class="dot" aria-hidden="true"></span><strong>Local Lens</strong><span id="progress" hidden></span><button id="fold" class="icon" aria-label="${TEXT.fold}" aria-expanded="true">${ICON_FOLD}</button><button id="close" class="icon" aria-label="关闭">${ICON_CLOSE}</button></header>
+ <header><span class="dot" aria-hidden="true"></span><strong>Local Lens</strong><span id="meta" class="meta"></span><span id="progress" hidden></span><button id="fold" class="icon" aria-label="${TEXT.fold}" aria-expanded="true">${ICON_FOLD}</button><button id="close" class="icon" aria-label="关闭">${ICON_CLOSE}</button></header>
  <main>
   <div class="controls">
    <button id="translate" class="switch" aria-pressed="false"><span>翻译网页</span><span class="track" aria-hidden="true"><span class="thumb"></span></span><span class="meter" aria-hidden="true"></span></button>
@@ -177,17 +196,20 @@
   <div id="selectionActions" class="chips" hidden><button id="selection">翻译</button><button id="explain">解释</button><button id="saveSelection">记下</button></div>
   <nav role="tablist"><button data-tab="ask" aria-selected="false" role="tab" aria-controls="view-ask">问答</button><button data-tab="notes" aria-selected="false" role="tab" aria-controls="view-notes">笔记<span id="noteCount" class="count"></span></button></nav>
   <section data-view="ask" id="view-ask" role="tabpanel" hidden>
+   <div id="context" class="context" hidden><span id="contextText"></span><button id="contextClear" class="icon" aria-label="${TEXT.removeContext}">${ICON_CLOSE}</button></div>
    <textarea id="question" rows="3" aria-label="问题或笔记" placeholder="问题或想法"></textarea>
    <div class="row"><button id="ask" class="strong">提问</button><button id="save" class="quiet">记下</button><button id="google" class="link end">Google</button><button id="bing" class="link">Bing</button></div>
    <div id="answer" aria-live="polite" hidden></div>
    <button id="saveAnswer" class="quiet" hidden>记下回答</button>
   </section>
   <section data-view="notes" id="view-notes" role="tabpanel" hidden>
+   <div id="noteEmpty" class="empty" hidden>${ICON_NOTE}</div>
    <div id="noteList"></div>
-   <div class="row"><button id="export" class="quiet end">导出 JSON</button></div>
+   <div id="undoBar" hidden role="status"><span>${TEXT.noteDeleted}</span><button id="undo">${TEXT.undo}</button></div>
+   <div class="row"><button id="export" class="quiet end" hidden>导出 JSON</button></div>
   </section>
  </main>
- <div id="status" role="status"></div>
+ <div id="notice"><div id="status" role="status"></div><div id="noticeActions"><button id="retry" class="strong" hidden>${TEXT.retry}</button><button id="reconnect" class="strong" hidden>重新连接</button></div></div>
 </section>`;
   document.documentElement.append(host);
   const $ = id => shadow.getElementById(id);
@@ -195,6 +217,12 @@
 
   // The one place that writes #status. Confirmations fade after a moment; errors stay until replaced.
   let statusTimer = 0;
+  // Actions next to the message. A new message removes them; setActions() adds them back.
+  function setActions({retry = false, reconnect = false} = {}) {
+    $('retry').hidden = !retry;
+    $('reconnect').hidden = !reconnect;
+    $('notice').hidden = !$('status').textContent && !retry && !reconnect;
+  }
   function say(key, ...args) {
     const entry = TEXT[key];
     const text = typeof entry === 'function' ? entry(...args) : entry;
@@ -204,6 +232,9 @@
     status.textContent = text;
     if (text) status.dataset.tone = tone;
     else delete status.dataset.tone;
+    setActions();
+    // An error must be seen: a folded panel opens for it.
+    if (text && tone === 'error') setFolded(false);
     if (text && tone === 'ok') {
       statusTimer = setTimeout(() => {
         if (status.textContent === text) say('ready');
@@ -213,7 +244,9 @@
   const fail = key => Error(TEXT[key]);
   const cancelledError = () => Object.assign(Error(TEXT.cancelled), {cancelled: true});
   const report = error => {
-    if (!error?.cancelled) say('error', error?.message || String(error));
+    if (error?.cancelled) return;
+    say('error', error?.message || String(error));
+    setActions({reconnect: Boolean(error?.reconnect)});
   };
   const safe = fn => async () => {
     try {
@@ -262,42 +295,89 @@
       signal.removeEventListener('abort', onAbort);
     }
   }
+  // Whether the last error with this message needed a new pairing. Each error keeps its own mark,
+  // so a batch that succeeds or fails later cannot change what another error shows.
+  const reconnectByMessage = new Map();
+  const needsReconnect = message => reconnectByMessage.get(message) === true;
   function unwrap(result) {
     if (result?.cancelled) throw cancelledError();
-    if (!result?.ok) throw Error(result?.error || TEXT.disconnected);
+    if (!result?.ok) {
+      const error = Object.assign(Error(result?.error || (result?.reconnect ? TEXT.reconnect : TEXT.disconnected)), {reconnect: Boolean(result?.reconnect)});
+      reconnectByMessage.set(error.message, error.reconnect);
+      throw error;
+    }
     return result.data;
   }
 
-  // Only the target language is read from storage. Pairing secrets stay out of the page.
+  // Only these non-secret keys are read from storage. Pairing secrets stay out of the page.
+  // The service decides how many batches run at once: Ollama is one at a time.
   let targetLanguage = core.defaults.targetLanguage;
-  function useLanguage(value) {
-    if (typeof value === 'string' && value.trim()) targetLanguage = value.trim();
+  let provider = core.defaults.provider;
+  // The provider the engine was last told about.
+  let shownProvider = provider;
+  let model = core.defaults.model;
+  const concurrencyFor = name => name === 'ollama' ? 1 : 4;
+  function showMeta() {
+    $('meta').textContent = `${model} · ${targetLanguage}`;
+    $('meta').title = $('meta').textContent;
+  }
+  function useSettings(values) {
+    const text = value => typeof value === 'string' && value.trim() ? value.trim() : '';
+    targetLanguage = text(values?.targetLanguage) || targetLanguage;
+    provider = text(values?.provider) || provider;
+    model = text(values?.model) || model;
+    showMeta();
     translator.setLanguage(targetLanguage);
+    if (provider !== shownProvider) {
+      shownProvider = provider;
+      // New concurrency for the new service, then restart so batches already queued for the old
+      // service are not sent in parallel to the new one. Shown translations stay.
+      translator.setConcurrency(concurrencyFor(provider));
+      translator.restart();
+    }
   }
   try {
-    Promise.resolve(chrome.storage?.local?.get({targetLanguage: core.defaults.targetLanguage}))
-      .then(value => useLanguage(value?.targetLanguage), () => {});
+    Promise.resolve(chrome.storage?.local?.get({targetLanguage, provider, model}))
+      .then(value => useSettings(value), () => {});
     chrome.storage?.onChanged?.addListener((changes, area) => {
-      if (area === 'local' && changes.targetLanguage) useLanguage(changes.targetLanguage.newValue);
+      if (area !== 'local') return;
+      const next = {};
+      for (const key of ['targetLanguage', 'provider', 'model']) {
+        if (changes[key]) next[key] = changes[key].newValue;
+      }
+      if (Object.keys(next).length) useSettings(next);
     });
   } catch {
-    // Keep the default language.
+    // Keep the defaults.
   }
 
   // Whole-page translation. #translate is a switch.
   const translator = globalThis.LocalLensPageTranslator.create({
+    // Starting value; useSettings() calls setConcurrency() when the stored service arrives or changes.
+    concurrency: concurrencyFor(provider),
     translate: async (texts, signal, language) => {
-      const data = await rpc({action: 'translate', texts, targetLanguage: language || targetLanguage}, signal);
+      // The page names its service and model, so batches queued before a settings change still go
+      // to the service they were planned for, and the concurrency limit holds per service.
+      const data = await rpc({action: 'translate', texts, targetLanguage: language || targetLanguage, provider, model}, signal);
       const used = typeof data?.targetLanguage === 'string' ? data.targetLanguage.trim() : '';
       return {translations: core.translations(data, texts.length), targetLanguage: used || language || targetLanguage};
     },
     onState: showPageState,
   });
   translator.setLanguage(targetLanguage);
+  showMeta();
   // The switch, the header dot and the numbers carry the page state. #status only gets errors
   // and the skipped count, and only when that text changes, so other messages are not wiped.
   let pageMessage = '';
+  let pageError = '';
+  let captionError = '';
+  // Page translation and captions each keep their own error. The buttons follow both, so one
+  // side recovering never hides the other side's retry or reconnect.
+  function refreshActions() {
+    setActions({retry: Boolean(pageError), reconnect: needsReconnect(pageError) || needsReconnect(captionError)});
+  }
   function showPageState(state) {
+    pageError = state.error || '';
     const on = state.state !== 'off';
     $('translate').setAttribute('aria-pressed', String(on));
     panel.dataset.page = state.error ? 'error' : !on ? 'off' : state.busy ? 'busy' : 'on';
@@ -310,10 +390,17 @@
     else if (state.state === 'on' && !state.busy) [key, args] = ['pageDone', [state.done, state.skipped]];
     const entry = TEXT[key];
     const message = typeof entry === 'function' ? entry(...args) : entry;
-    if (message === pageMessage) return;
+    if (message === pageMessage) {
+      refreshActions();
+      return;
+    }
     pageMessage = message;
     say(key, ...args);
+    refreshActions();
   }
+  // The translation stays on screen after a failure. Retry asks only for what is still missing.
+  $('retry').onclick = () => translator.retry();
+  $('reconnect').onclick = safe(() => rpc({action: 'reconnect'}));
   $('translate').onclick = () => {
     if (translator.state === 'off') translator.start();
     else translator.stop();
@@ -349,9 +436,23 @@
       return null;
     }
   }
+  // The selection a question or a note takes along. The reader can remove it, and one that is
+  // too long to send is left out. A new capture is a new object, so it comes back by itself.
+  let removedContext = null;
+  function contextText() {
+    if (!captured || captured === removedContext || captured.text.length > MAX_SELECTION) return '';
+    return captured.text;
+  }
   function renderSelectionActions() {
     $('selectionActions').hidden = !captured;
+    const text = contextText();
+    $('context').hidden = !text;
+    $('contextText').textContent = text;
   }
+  $('contextClear').onclick = () => {
+    removedContext = captured;
+    renderSelectionActions();
+  };
   // The live range as node and offset pairs, so the same words at another place count as a new selection.
   function selectionRange() {
     try {
@@ -384,7 +485,8 @@
       captured = null;
       renderSelectionActions();
     }
-    if (cardState && !uiFocused() && !sameSelection(cardState.source, liveSelection(), range)) closeCard();
+    // A card opened from the context menu belongs to the text the reader chose there, not to the live selection.
+    if (cardState && !cardState.source.pinned && !uiFocused() && !sameSelection(cardState.source, liveSelection(), range)) closeCard();
   }
   document.addEventListener('selectionchange', syncSelection);
   syncSelection();
@@ -406,21 +508,33 @@
   background:linear-gradient(var(--surface-2),var(--surface-2)) 0 6px/86% 10px no-repeat,linear-gradient(var(--surface-2),var(--surface-2)) 0 30px/58% 10px no-repeat}
  .card[data-state=error] #cardText{color:var(--danger);font-size:13px}
  .actions{display:flex;justify-content:flex-end;gap:var(--s1)}
- #cardSave{color:var(--accent);font-weight:600}
+ #cardSave,#cardReconnect{color:var(--accent);font-weight:600}
  #cardSave:disabled{color:var(--ink-3);cursor:default;transform:none}
  #cardClose{width:40px;padding:0;color:var(--ink-3)}#cardClose:hover{color:var(--ink)}
- </style><div class="card" role="dialog" aria-label="选文翻译" hidden><div id="cardText" aria-live="polite"></div><div class="actions"><button id="cardSave" hidden>记下</button><button id="cardClose" aria-label="关闭">${ICON_CLOSE}</button></div></div>`;
+ </style><div class="card" role="dialog" aria-label="选文翻译" hidden><div id="cardText" aria-live="polite"></div><div class="actions"><button id="cardReconnect" hidden>重新连接</button><button id="cardSave" hidden>记下</button><button id="cardClose" aria-label="关闭">${ICON_CLOSE}</button></div></div>`;
       cardShadow.addEventListener('mousedown', event => {
         if (event.target.closest?.('button')) event.preventDefault();
       });
       cardShadow.getElementById('cardClose').onclick = closeCard;
+      cardShadow.getElementById('cardReconnect').onclick = safe(() => rpc({action: 'reconnect'}));
       cardShadow.getElementById('cardSave').onclick = safe(async () => {
         const state = cardState;
         if (!state?.translation) return;
-        await saveNote(state.translation, {url: state.source.url, title: state.source.title, selection: state.source.text});
+        const button = cardShadow.getElementById('cardSave');
+        try {
+          await saveNote(state.translation, {url: state.source.url, title: state.source.title, selection: state.source.text});
+        } catch (error) {
+          // The panel may be closed or folded, so the card itself shows that the note was not saved.
+          if (cardState === state && !error?.cancelled) {
+            button.textContent = TEXT.retry;
+            button.title = error?.message || '';
+          }
+          throw error;
+        }
         if (cardState !== state) return;
-        cardShadow.getElementById('cardSave').textContent = TEXT.noteSaved;
-        cardShadow.getElementById('cardSave').disabled = true;
+        button.textContent = TEXT.noteSaved;
+        button.title = '';
+        button.disabled = true;
       });
     }
     if (!cardHost.isConnected) document.documentElement.append(cardHost);
@@ -446,7 +560,9 @@
     const state = cardState = {source, translation: '', controller: new AbortController()};
     root.getElementById('cardText').textContent = TEXT.selecting;
     root.getElementById('cardSave').hidden = true;
+    root.getElementById('cardReconnect').hidden = true;
     root.getElementById('cardSave').textContent = '记下';
+    root.getElementById('cardSave').title = '';
     root.getElementById('cardSave').disabled = false;
     card.dataset.state = 'loading';
     card.setAttribute('aria-busy', 'true');
@@ -466,6 +582,7 @@
       if (error.cancelled || cardState !== state) return;
       // The card already shows the error next to the selection; #status would only repeat it.
       root.getElementById('cardText').textContent = error.message;
+      root.getElementById('cardReconnect').hidden = !error.reconnect;
       card.dataset.state = 'error';
       card.removeAttribute('aria-busy');
     }
@@ -506,10 +623,8 @@
     $('fold').setAttribute('aria-expanded', String(!folded));
   }
   $('fold').onclick = () => setFolded(!panel.classList.contains('collapsed'));
+  // Closing only hides the controls. Page translation and captions go on; their switches stop them.
   $('close').onclick = () => {
-    answerController?.abort();
-    translator.pause();
-    captions?.stop();
     closeCard();
     host.style.setProperty('display', 'none', 'important');
   };
@@ -518,7 +633,6 @@
     host.style.setProperty('display', 'block', 'important');
     setFolded(false);
     tab('read');
-    if (translator.state === 'paused') translator.start();
     syncSelection();
   }
   globalThis.__localLens = {show};
@@ -594,6 +708,10 @@
     if (!text?.trim()) throw fail('noteEmpty');
     await rpc({action: 'saveNote', note: {text, ...source}});
     say('noteSaved');
+    // An open notes tab shows the new note. A failed refresh does not undo the save.
+    if (shadow.querySelector('[data-tab="notes"]').getAttribute('aria-selected') === 'true') {
+      await loadNotes().catch(() => {});
+    }
   }
   // Read the anchor again at click time: translations inserted since the capture move the text.
   $('selection').onclick = safe(() => translateSelection({...captured, text: selectedText(), anchor: selectionAnchor() || captured.anchor}));
@@ -608,10 +726,10 @@
   $('ask').onclick = safe(() => {
     const question = $('question').value.trim();
     if (!question) throw fail('noQuestion');
-    return generateAnswer(question, captured ? selectedText() : '');
+    return generateAnswer(question, contextText());
   });
   $('save').onclick = safe(() => {
-    const selection = captured ? selectedText() : '';
+    const selection = contextText();
     return saveNote($('question').value.trim() || selection, {url: captured?.url || location.href, title: captured?.title || document.title, selection});
   });
   $('saveAnswer').onclick = safe(() => {
@@ -619,13 +737,17 @@
     return saveNote($('answer').textContent, answerSource);
   });
 
+  // Notes. A deleted note leaves the list at once and is sent to the service after UNDO_MS.
+  // Leaving the page drops the deletes that have not been sent, so the notes stay.
   let notes = [];
-  async function loadNotes() {
-    say('loadingNotes');
-    const data = await rpc({action: 'notes'});
-    notes = data.notes;
+  const pendingDeletes = new Map();
+  // Notes whose delete request was sent. A list that was fetched before it finished still has them.
+  const sentDeletes = new Set();
+  function renderNotes() {
     $('noteList').replaceChildren();
     $('noteCount').textContent = String(notes.length);
+    $('noteEmpty').hidden = notes.length > 0;
+    $('export').hidden = notes.length === 0;
     for (const note of notes) {
       const article = document.createElement('article');
       const text = document.createElement('p');
@@ -644,10 +766,60 @@
         // Notes without a valid address show the title only.
       }
       article.append(link);
+      if (note.id) {
+        const remove = document.createElement('button');
+        remove.className = 'delete';
+        remove.dataset.delete = '';
+        remove.textContent = TEXT.deleteNote;
+        remove.onclick = () => deleteNote(note);
+        article.append(remove);
+      }
       $('noteList').append(article);
     }
-    say('notesCount', notes.length);
   }
+  async function loadNotes() {
+    const data = await rpc({action: 'notes'});
+    notes = data.notes.filter(note => !pendingDeletes.has(note.id) && !sentDeletes.has(note.id));
+    renderNotes();
+  }
+  function deleteNote(note) {
+    const index = notes.indexOf(note);
+    if (index < 0) return;
+    notes.splice(index, 1);
+    const entry = {note, index};
+    entry.timer = setTimeout(async () => {
+      pendingDeletes.delete(note.id);
+      $('undoBar').hidden = pendingDeletes.size === 0;
+      sentDeletes.add(note.id);
+      try {
+        await rpc({action: 'deleteNote', id: note.id});
+      } catch (error) {
+        sentDeletes.delete(note.id);
+        report(error);
+        await loadNotes().catch(() => {});
+      }
+    }, UNDO_MS);
+    pendingDeletes.set(note.id, entry);
+    $('undoBar').hidden = false;
+    renderNotes();
+  }
+  // One undo brings back every delete that has not been sent. The last deleted goes back first,
+  // because each index was taken from the list as it was at that moment.
+  $('undo').onclick = () => {
+    const entries = [...pendingDeletes.values()].reverse();
+    if (!entries.length) return;
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      notes.splice(Math.min(entry.index, notes.length), 0, entry.note);
+    }
+    pendingDeletes.clear();
+    $('undoBar').hidden = true;
+    renderNotes();
+  };
+  addEventListener('pagehide', () => {
+    for (const entry of pendingDeletes.values()) clearTimeout(entry.timer);
+    pendingDeletes.clear();
+  });
   $('export').onclick = safe(async () => {
     await loadNotes();
     const blob = new Blob([JSON.stringify({exportedAt: new Date().toISOString(), notes}, null, 2)], {type: 'application/json'});
@@ -675,6 +847,8 @@
   let captionState = {enabled: false, available: false};
   // Stopping the captions cancels the request in flight, so a restart can send a new one at once.
   let captionController = null;
+  // The text of the last caption hint, so only that hint is cleared when captions recover.
+  let captionNotice = '';
   const captions = globalThis.LocalLensCaptions?.create({
     translate: async text => {
       captionController ||= new AbortController();
@@ -687,8 +861,21 @@
       }
       captionState = {...captionState, ...state};
       renderCaptions();
-      if (state.error) say('captionError', state.error);
-      else if (state.noCaptions) say('noCaptions');
+      const hint = state.error ? 'captionError' : state.noCaptions ? 'noCaptions' : '';
+      const status = $('status');
+      captionError = state.error || '';
+      if (hint) {
+        say(hint, ...(state.error ? [state.error] : []));
+        captionNotice = status.textContent;
+      } else if (captionNotice && status.textContent === captionNotice) {
+        // The caption hint is gone; a page error that was still there comes back into view.
+        if (pageError) say('pageError', pageError);
+        else say('ready');
+        captionNotice = '';
+      } else {
+        captionNotice = '';
+      }
+      refreshActions();
     },
   }) || null;
   function renderCaptions() {
@@ -699,11 +886,14 @@
     if (!captions) return;
     if (captionState.enabled) {
       captions.stop();
-      say('captionsOff');
+      captionError = '';
     } else {
       captions.start();
-      say('captionsOn');
     }
+    // A whole-page error that is still there keeps its text and its buttons.
+    if (pageError) say('pageError', pageError);
+    else say(captionState.enabled ? 'captionsOn' : 'captionsOff');
+    refreshActions();
   };
 
   chrome.runtime.onMessage?.addListener((message, sender, respond) => {
@@ -722,7 +912,7 @@
       if (message.command === 'translatePage' && translator.state !== 'on') translator.start();
       if (message.command === 'translateSelection') {
         capture(text);
-        void translateSelection(captured);
+        void translateSelection({...captured, pinned: true});
       }
       respond({ok: true});
     } catch (error) {

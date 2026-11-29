@@ -14,7 +14,7 @@ const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ofAction = (calls, action) => calls.filter(message => message.action === action);
 
-function fixture(html, respond, url = 'https://example.com/article', {storage, captions, withoutCaptions = false} = {}) {
+function fixture(html, respond, url = 'https://example.com/article', {storage, captions, withoutCaptions = false, translator, onChanged} = {}) {
   const dom = new JSDOM(html, {url, runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
   const shadows = [];
@@ -27,8 +27,9 @@ function fixture(html, respond, url = 'https://example.com/article', {storage, c
   };
   w.HTMLElement.prototype.getClientRects = () => [{}];
   w.chrome = {runtime: {id: 'test-lens', sendMessage: respond, onMessage: {addListener: fn => listener = fn}}};
-  if (storage) w.chrome.storage = {local: {get: storage}};
+  if (storage) w.chrome.storage = {local: {get: storage}, ...(onChanged ? {onChanged} : {})};
   if (captions) w.LocalLensCaptions = captions;
+  if (translator) w.LocalLensPageTranslator = translator;
   for (const {name, source} of injected) {
     if (withoutCaptions && name === 'captions.js') continue;
     w.eval(source);
@@ -444,7 +445,7 @@ test('progress shows done and total as numbers', async () => {
   }
 });
 
-test('closing the panel keeps translations and stops new work; reopening resumes with the switch on', async () => {
+test('closing the panel only hides it: translation keeps working and reopening changes nothing', async () => {
   const calls = [];
   const f = fixture('<p>First paragraph</p>', async message => {
     calls.push(message);
@@ -454,16 +455,16 @@ test('closing the panel keeps translations and stops new work; reopening resumes
     f.shadow.getElementById('translate').click();
     await turn();
     f.shadow.getElementById('close').click();
+    assert.equal(f.w.document.querySelector('#local-lens').style.display, 'none');
     const added = f.w.document.createElement('p');
     added.textContent = 'Added while closed';
     f.w.document.body.append(added);
     await wait(520);
-    assert.equal(translations(f).length, 1, 'existing translation stays');
-    assert.equal(ofAction(calls, 'translate').length, 1, 'nothing new is processed while closed');
+    assert.equal(translations(f).length, 2, 'new content is still translated while the panel is hidden');
+    assert.equal(added.querySelector('[data-local-lens-translation]')?.textContent, '译 Added while closed');
     f.w.__localLens.show();
     await turn();
     assert.equal(f.shadow.getElementById('translate').getAttribute('aria-pressed'), 'true');
-    assert.equal(added.querySelector('[data-local-lens-translation]')?.textContent, '译 Added while closed');
   } finally {
     f.close();
   }
@@ -502,22 +503,23 @@ test('the translatePage reader command turns translation on and never toggles it
   }
 });
 
-test('a model error stops translation, removes partial translations so the page matches the switch, and reports the error', async () => {
-  let count = 0;
-  const html = Array.from({length: 21}, (_, i) => `<p>Paragraph ${i}</p>`).join('');
-  const f = fixture(html, async message => {
-    if (message.action !== 'translate') return {ok: true};
-    count++;
-    return count === 1 ? translateAll(message) : {ok: false, error: '模型不可用'};
-  });
+test('a model error keeps the switch on and shows the error with a retry action', async () => {
+  const {api, instances} = stubTranslator();
+  const f = fixture('<p>Paragraph</p>', translateAll, undefined, {translator: api});
   try {
-    f.shadow.getElementById('translate').click();
-    await turn();
-    await turn();
-    assert.equal(translations(f).length, 0);
+    const [engine] = instances;
+    engine.emit({state: 'on', done: 20, total: 21, error: '模型不可用'});
     assert.match(f.shadow.getElementById('status').textContent, /模型不可用/);
     assert.equal(f.shadow.querySelector('.panel').dataset.page, 'error');
-    assert.equal(f.shadow.getElementById('translate').getAttribute('aria-pressed'), 'false');
+    assert.equal(f.shadow.getElementById('translate').getAttribute('aria-pressed'), 'true');
+    assert.equal(f.shadow.getElementById('progress').textContent, '20/21');
+    assert.equal(f.shadow.getElementById('retry').hidden, false);
+    assert.equal(f.shadow.getElementById('reconnect').hidden, true);
+    f.shadow.getElementById('retry').click();
+    assert.equal(engine.calls.retry, 1);
+    engine.emit({state: 'on', done: 20, total: 21, busy: true, error: ''});
+    assert.equal(f.shadow.getElementById('retry').hidden, true);
+    assert.equal(f.shadow.getElementById('status').textContent, '');
   } finally {
     f.close();
   }
@@ -618,7 +620,7 @@ test('the selection card closes when the page selection changes', async () => {
   }
 });
 
-test('explain answers in the target language and reads only that key from storage', async () => {
+test('explain answers in the target language and reads only the non-secret display keys from storage', async () => {
   const calls = [];
   const reads = [];
   const f = fixture('<p id="text">Serendipity</p>', async message => {
@@ -630,7 +632,10 @@ test('explain answers in the target language and reads only that key from storag
   }});
   try {
     await turn();
-    assert.deepEqual(reads.map(keys => Object.keys(keys)), [['targetLanguage']]);
+    // The content script and the caption module read storage. Only non-secret display keys are asked for.
+    const asked = reads.flatMap(keys => typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys));
+    assert.ok(asked.length > 0);
+    assert.deepEqual(asked.filter(key => !['targetLanguage', 'provider', 'model'].includes(key)), []);
     selectText(f, f.w.document.getElementById('text'));
     f.shadow.getElementById('explain').click();
     await turn();
@@ -952,7 +957,7 @@ test('captions: stopping cancels the request in flight', async () => {
   }
 });
 
-test('captions: restarting right after a video switch is not stopped by the page polling', async () => {
+test('captions: a video switch keeps caption translation on and the new video is translated', async () => {
   const sent = [];
   const f = fixture('<div id="movie_player"><span class="ytp-caption-segment">First cue</span></div>', async message => {
     sent.push(message);
@@ -967,12 +972,8 @@ test('captions: restarting right after a video switch is not stopped by the page
     f.w.history.pushState({}, '', '?v=second');
     f.w.document.querySelector('.ytp-caption-segment').textContent = 'Second cue';
     f.w.document.dispatchEvent(new f.w.Event('yt-navigate-finish'));
-    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
-    toggle.click();
-    await turn();
-    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
     await wait(750);
-    assert.equal(toggle.getAttribute('aria-pressed'), 'true', 'the content script poll must not close the new session');
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true', 'switching video keeps captions on');
     assert.deepEqual(sent.filter(m => m.action === 'translate').map(m => m.texts[0]), ['First cue', 'Second cue']);
   } finally {
     f.close();
@@ -1012,6 +1013,525 @@ test('a reply in another language than the content script reads is not shown, an
     const node = f.w.document.querySelector('[data-local-lens-translation]');
     assert.equal(node.textContent, 'R2');
     assert.equal(node.lang, 'fr');
+  } finally {
+    f.close();
+  }
+});
+
+// Work package 4 of round 2: error actions, hidden panel, notes deletion and small fixes.
+function stubTranslator() {
+  const instances = [];
+  const api = {
+    create(options) {
+      const engine = {
+        options, state: 'off', languages: [], calls: {start: 0, stop: 0, pause: 0, retry: 0, reset: 0},
+        emit(changes) {
+          options.onState({state: engine.state, done: 0, total: 0, skipped: 0, busy: false, error: '', ...changes});
+        },
+        start() { engine.calls.start++; engine.state = 'on'; },
+        stop() { engine.calls.stop++; engine.state = 'off'; },
+        pause() { engine.calls.pause++; },
+        retry() { engine.calls.retry++; },
+        reset() { engine.calls.reset++; },
+        setLanguage(value) { engine.languages.push(value); },
+        concurrency: [],
+        setConcurrency(value) { engine.concurrency.push(value); },
+        restart() { engine.calls.restart = (engine.calls.restart || 0) + 1; },
+      };
+      instances.push(engine);
+      return engine;
+    },
+  };
+  return {api, instances};
+}
+const RECONNECT = '连接已失效，请重新连接。';
+
+test('a reply with reconnect:true shows a reconnect action that asks the background to open the pairing page', async () => {
+  const calls = [];
+  const {api, instances} = stubTranslator();
+  const f = fixture('<p>Paragraph</p>', async message => {
+    calls.push(message);
+    if (message.action === 'translate' || message.action === 'ask') {
+      return message.texts?.[0] === 'Other' ? {ok: false, error: '模型不可用'} : {ok: false, status: 401, reconnect: true, error: RECONNECT};
+    }
+    return {ok: true};
+  }, undefined, {translator: api});
+  try {
+    const [engine] = instances;
+    await engine.options.translate(['Hi'], undefined, '简体中文').catch(() => {});
+    engine.emit({state: 'on', error: RECONNECT});
+    assert.equal(f.shadow.getElementById('reconnect').hidden, false);
+    assert.equal(f.shadow.getElementById('retry').hidden, false);
+    f.shadow.getElementById('reconnect').click();
+    await turn();
+    assert.equal(ofAction(calls, 'reconnect').length, 1);
+    // An ordinary error has no reconnect action.
+    f.shadow.getElementById('question').value = 'Why?';
+    f.shadow.getElementById('ask').click();
+    await turn();
+    assert.equal(f.shadow.getElementById('status').textContent, RECONNECT);
+    assert.equal(f.shadow.getElementById('reconnect').hidden, false);
+    assert.equal(f.shadow.getElementById('retry').hidden, true);
+    await engine.options.translate(['Other'], undefined, '简体中文').catch(() => {});
+    engine.emit({state: 'on', error: '模型不可用'});
+    assert.equal(f.shadow.getElementById('reconnect').hidden, true, 'the page error was not a reconnect error');
+  } finally {
+    f.close();
+  }
+});
+
+test('closing the panel does not pause the page translation or stop captions', async () => {
+  const {api, instances} = stubTranslator();
+  const created = [];
+  const captions = {create(options) {
+    const instance = {options, stopped: 0, start() {}, stop() { this.stopped++; }};
+    created.push(instance);
+    return instance;
+  }};
+  const f = fixture('<p>Paragraph</p>', translateAll, 'https://www.youtube.com/watch?v=abc', {translator: api, captions});
+  try {
+    instances[0].state = 'on';
+    created[0].options.onState({enabled: true, available: true});
+    f.shadow.getElementById('close').click();
+    assert.equal(instances[0].calls.pause, 0);
+    assert.equal(instances[0].calls.stop, 0);
+    assert.equal(created[0].stopped, 0);
+    f.w.__localLens.show();
+    assert.equal(instances[0].calls.start, 0, 'reopening does not restart a running translation');
+  } finally {
+    f.close();
+  }
+});
+
+test('a folded panel opens by itself when an error arrives', async () => {
+  const f = fixture('<p>Paragraph</p>', translateAll);
+  try {
+    f.shadow.getElementById('fold').click();
+    assert.ok(f.shadow.querySelector('.panel').classList.contains('collapsed'));
+    f.shadow.getElementById('ask').click();
+    await turn();
+    assert.equal(f.shadow.querySelector('.panel').classList.contains('collapsed'), false);
+    assert.notEqual(f.shadow.getElementById('status').textContent, '');
+  } finally {
+    f.close();
+  }
+});
+
+test('a caption hint disappears once captions recover', async () => {
+  const created = [];
+  const captions = {create(options) {
+    const instance = {options, start() {}, stop() {}};
+    created.push(instance);
+    return instance;
+  }};
+  const f = fixture('<p>Video</p>', translateAll, 'https://www.youtube.com/watch?v=abc', {captions});
+  try {
+    const status = f.shadow.getElementById('status');
+    created[0].options.onState({enabled: true, available: true, noCaptions: true});
+    assert.notEqual(status.textContent, '');
+    created[0].options.onState({enabled: true, available: true, noCaptions: false});
+    assert.equal(status.textContent, '');
+    created[0].options.onState({enabled: true, available: true, error: '字幕翻译失败'});
+    assert.equal(status.textContent, '字幕翻译失败');
+    created[0].options.onState({enabled: true, available: true, error: ''});
+    assert.equal(status.textContent, '');
+    // A message from something else is not wiped by a caption update.
+    f.shadow.getElementById('ask').click();
+    await turn();
+    const other = status.textContent;
+    assert.notEqual(other, '');
+    created[0].options.onState({enabled: true, available: true, noCaptions: false});
+    assert.equal(status.textContent, other);
+  } finally {
+    f.close();
+  }
+});
+
+test('a selection over the limit blocks translate and explain only; ask and save leave it out', async () => {
+  const calls = [];
+  const f = fixture('<p id="long"></p>', async message => {
+    calls.push(message);
+    if (message.action === 'ask') return {ok: true, data: {answer: 'A'}};
+    return translateAll(message);
+  });
+  try {
+    f.w.document.getElementById('long').textContent = 'x'.repeat(24001);
+    selectText(f, f.w.document.getElementById('long'));
+    f.shadow.getElementById('selection').click();
+    f.shadow.getElementById('explain').click();
+    await turn();
+    assert.equal(ofAction(calls, 'translate').length, 0);
+    assert.equal(ofAction(calls, 'ask').length, 0);
+    f.shadow.getElementById('question').value = 'Why?';
+    f.shadow.getElementById('ask').click();
+    await turn();
+    assert.equal(ofAction(calls, 'ask').length, 1);
+    assert.equal(ofAction(calls, 'ask')[0].context, '');
+    f.shadow.getElementById('save').click();
+    await turn();
+    const note = ofAction(calls, 'saveNote').at(-1).note;
+    assert.equal(note.text, 'Why?');
+    assert.equal(note.selection, '');
+    assert.equal(f.shadow.getElementById('context').hidden, true, 'no tag for a selection that will not be sent');
+  } finally {
+    f.close();
+  }
+});
+
+test('a selection that a question will carry shows as a tag that can be removed', async () => {
+  const calls = [];
+  const f = fixture('<p id="a">First words</p><p id="b">Second words</p>', async message => {
+    calls.push(message);
+    return message.action === 'ask' ? {ok: true, data: {answer: 'A'}} : translateAll(message);
+  });
+  try {
+    const tag = f.shadow.getElementById('context');
+    assert.equal(tag.hidden, true);
+    selectText(f, f.w.document.getElementById('a'));
+    assert.equal(tag.hidden, false);
+    assert.equal(f.shadow.getElementById('contextText').textContent, 'First words');
+    f.shadow.getElementById('contextClear').click();
+    assert.equal(tag.hidden, true);
+    f.shadow.getElementById('question').value = 'Why?';
+    f.shadow.getElementById('ask').click();
+    await turn();
+    assert.equal(ofAction(calls, 'ask')[0].context, '');
+    selectText(f, f.w.document.getElementById('b'));
+    assert.equal(tag.hidden, false);
+    assert.equal(f.shadow.getElementById('contextText').textContent, 'Second words');
+    f.shadow.getElementById('ask').click();
+    await turn();
+    assert.equal(ofAction(calls, 'ask')[1].context, 'Second words');
+  } finally {
+    f.close();
+  }
+});
+
+test('saving a note while the notes tab is open refreshes the list and count', async () => {
+  let stored = [{id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'}];
+  const f = fixture('<p>Article</p>', async message => {
+    if (message.action === 'notes') return {ok: true, data: {notes: stored}};
+    if (message.action === 'saveNote') {
+      stored = [...stored, {id: 'n2', text: message.note.text, url: message.note.url, title: ''}];
+      return {ok: true, data: {note: {id: 'n2'}}};
+    }
+    return translateAll(message);
+  });
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    assert.equal(f.shadow.getElementById('noteCount').textContent, '1');
+    f.shadow.getElementById('question').value = 'Second thought';
+    f.shadow.getElementById('save').click();
+    await turn();
+    await turn();
+    assert.equal(f.shadow.getElementById('noteCount').textContent, '2');
+    assert.match(f.shadow.getElementById('noteList').textContent, /Second thought/);
+    assert.equal(f.shadow.getElementById('status').dataset.tone, 'ok', 'the saved confirmation survives the refresh');
+  } finally {
+    f.close();
+  }
+});
+
+test('a context-menu card is not closed by the selection change that follows it', async () => {
+  const f = fixture('<p>A page paragraph.</p>', translateAll);
+  try {
+    let live = 'Captured selection';
+    f.w.getSelection = () => ({toString: () => live});
+    f.listener({action: 'reader', command: 'translateSelection', text: 'Captured selection', pageUrl: f.w.location.href}, {id: 'test-lens'}, () => {});
+    await turn();
+    const card = f.card.querySelector('.card');
+    assert.equal(card.hidden, false);
+    live = '';
+    f.w.document.dispatchEvent(new f.w.Event('selectionchange'));
+    live = 'Something else';
+    f.w.document.dispatchEvent(new f.w.Event('selectionchange'));
+    assert.equal(card.hidden, false);
+    f.w.document.dispatchEvent(new f.w.KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    assert.equal(card.hidden, true);
+  } finally {
+    f.close();
+  }
+});
+
+test('a failed save on the selection card is visible on the card', async () => {
+  const f = fixture('<p id="text">Selected sentence here.</p>', async message => message.action === 'saveNote' ? {ok: false, error: '存储失败'} : translateAll(message));
+  try {
+    selectText(f, f.w.document.getElementById('text'));
+    f.shadow.getElementById('selection').click();
+    await turn();
+    f.shadow.getElementById('fold').click();
+    f.card.getElementById('cardSave').click();
+    await turn();
+    assert.equal(f.card.getElementById('cardSave').textContent, '重试');
+    assert.equal(f.card.getElementById('cardSave').title, '存储失败');
+    assert.equal(f.card.getElementById('cardSave').disabled, false);
+    assert.equal(f.shadow.querySelector('.panel').classList.contains('collapsed'), false, 'the error also opens the folded panel');
+  } finally {
+    f.close();
+  }
+});
+
+test('the stale-page message is one sentence everywhere', async () => {
+  const f = fixture('<p>Paragraph</p>', translateAll);
+  try {
+    const sent = [];
+    f.listener({action: 'reader', command: 'open', pageUrl: 'https://example.com/other'}, {id: 'test-lens'}, reply => sent.push(reply));
+    assert.equal(sent[0].error, '网页已切换，请重新打开。');
+  } finally {
+    f.close();
+  }
+});
+
+test('the header shows the model and target language as data', async () => {
+  const f = fixture('<p>Paragraph</p>', translateAll, undefined, {storage: async () => ({targetLanguage: 'English', provider: 'deepseek', model: 'deepseek-chat'})});
+  try {
+    assert.equal(f.shadow.getElementById('meta').textContent, 'qwen3:4b · 简体中文');
+    await turn();
+    assert.equal(f.shadow.getElementById('meta').textContent, 'deepseek-chat · English');
+  } finally {
+    f.close();
+  }
+});
+
+test('the translator gets one request at a time for Ollama and four for every other service', async () => {
+  for (const [provider, expected] of [['ollama', 1], ['deepseek', 4], ['custom-x', 4]]) {
+    const {api, instances} = stubTranslator();
+    const f = fixture('<p>Paragraph</p>', translateAll, undefined, {translator: api, storage: async () => ({provider})});
+    try {
+      assert.equal(instances[0].options.concurrency, 1, 'Ollama is the safe default before storage answers');
+      await turn();
+      // The starting value is passed at creation; a stored service arrives later through setConcurrency().
+      const engine = instances[0];
+      assert.equal(engine.concurrency.at(-1) ?? engine.options.concurrency, expected, provider);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('a provider change sets the new concurrency and restarts the engine; an unchanged provider does not', async () => {
+  const {api, instances} = stubTranslator();
+  const listeners = [];
+  const change = (...args) => listeners.forEach(fn => fn(...args));
+  const f = fixture('<p>Paragraph</p>', translateAll, undefined, {
+    translator: api,
+    storage: async () => ({provider: 'deepseek'}),
+    onChanged: {addListener: fn => { listeners.push(fn); }},
+  });
+  try {
+    await turn();
+    const engine = instances[0];
+    const restartsBefore = engine.calls.restart || 0;
+    assert.equal(engine.concurrency.at(-1), 4);
+    change({model: {newValue: 'other'}}, 'local');
+    change({provider: {newValue: 'deepseek'}}, 'local');
+    assert.equal(engine.calls.restart || 0, restartsBefore);
+    change({provider: {newValue: 'ollama'}}, 'local');
+    assert.equal(engine.concurrency.at(-1), 1);
+    assert.equal(engine.calls.restart, restartsBefore + 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('one batch succeeding does not clear the reconnect mark of another failed batch', async () => {
+  const {api, instances} = stubTranslator();
+  const f = fixture('<p>Paragraph</p>', async message => {
+    if (message.action === 'translate') {
+      return message.texts[0] === 'Bad' ? {ok: false, status: 401, reconnect: true, error: RECONNECT} : {ok: true, data: {translations: message.texts.map(x => 'T' + x)}};
+    }
+    return {ok: true};
+  }, undefined, {translator: api});
+  try {
+    const [engine] = instances;
+    const failed = engine.options.translate(['Bad'], undefined, '简体中文').catch(() => {});
+    await engine.options.translate(['Good'], undefined, '简体中文');
+    await failed;
+    engine.emit({state: 'on', error: RECONNECT});
+    assert.equal(f.shadow.getElementById('reconnect').hidden, false);
+  } finally {
+    f.close();
+  }
+});
+
+test('a caption error that needs a new pairing shows reconnect and keeps retry for the page error', async () => {
+  const calls = [];
+  const created = [];
+  const captions = {create(options) { const i = {options, start() {}, stop() {}}; created.push(i); return i; }};
+  const {api, instances} = stubTranslator();
+  const f = fixture('<p>Video</p>', async message => {
+    calls.push(message);
+    return {ok: false, status: 401, reconnect: true, error: RECONNECT};
+  }, 'https://www.youtube.com/watch?v=abc', {captions, translator: api});
+  try {
+    created[0].options.onState({enabled: true, available: true});
+    await created[0].options.translate('Hello').catch(() => {});
+    created[0].options.onState({error: RECONNECT});
+    assert.equal(f.shadow.getElementById('reconnect').hidden, false);
+    instances[0].emit({state: 'on', error: '模型不可用'});
+    created[0].options.onState({error: RECONNECT});
+    assert.equal(f.shadow.getElementById('retry').hidden, false, 'the page error keeps its retry');
+    assert.equal(f.shadow.getElementById('reconnect').hidden, false);
+  } finally {
+    f.close();
+  }
+});
+
+test('a selection card with a reconnect error offers the reconnect action', async () => {
+  const calls = [];
+  const f = fixture('<p id="p">Hello world</p>', async message => {
+    calls.push(message);
+    if (message.action === 'translate') return {ok: false, status: 401, reconnect: true, error: RECONNECT};
+    return {ok: true};
+  });
+  try {
+    f.listener({action: 'reader', command: 'translateSelection', text: 'Captured selection', pageUrl: f.w.location.href}, {id: 'test-lens'}, () => {});
+    await turn();
+    await turn();
+    const button = f.card.getElementById('cardReconnect');
+    assert.ok(button && !button.hidden);
+    button.click();
+    await turn();
+    assert.equal(ofAction(calls, 'reconnect').length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('deleting two notes then undo restores both and sends nothing', async () => {
+  const {f, calls} = notesFixture([
+    {id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'},
+    {id: 'n2', text: 'Second', url: 'https://example.com/b', title: 'B'},
+    {id: 'n3', text: 'Third', url: 'https://example.com/c', title: 'C'},
+  ]);
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    assert.equal(noteRows(f).length, 1);
+    f.shadow.getElementById('undo').click();
+    assert.deepEqual([...noteRows(f)].map(row => row.querySelector('p').textContent), ['First', 'Second', 'Third']);
+    assert.equal(f.shadow.getElementById('undoBar').hidden, true);
+    await wait(5100);
+    assert.equal(ofAction(calls, 'deleteNote').length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test('reopening the notes tab while a delete is in flight does not show the deleted note again', async () => {
+  let release;
+  const calls = [];
+  const f = fixture('<p>Article</p>', async message => {
+    calls.push(message);
+    if (message.action === 'notes') return {ok: true, data: {notes: [{id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'}]}};
+    if (message.action === 'deleteNote') return new Promise(resolve => { release = () => resolve({ok: true, data: {}}); });
+    return translateAll(message);
+  });
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    await wait(5100);
+    f.shadow.querySelector('[data-tab="read"]')?.click();
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    assert.equal(noteRows(f).length, 0);
+    release();
+    await turn();
+    assert.equal(noteRows(f).length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+function notesFixture(initial, extra = {}) {
+  const calls = [];
+  let notes = initial;
+  const f = fixture('<p>Article</p>', async message => {
+    calls.push(message);
+    if (message.action === 'notes') return {ok: true, data: {notes}};
+    if (message.action === 'deleteNote') {
+      notes = notes.filter(note => note.id !== message.id);
+      return extra.deleteFails ? {ok: false, error: '删除失败'} : {ok: true, data: {}};
+    }
+    return translateAll(message);
+  });
+  return {f, calls};
+}
+const noteRows = f => f.shadow.querySelectorAll('#noteList article');
+
+test('deleting a note removes it at once, offers undo for 5 seconds and only then sends deleteNote', async () => {
+  const {f, calls} = notesFixture([
+    {id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'},
+    {id: 'n2', text: 'Second', url: 'https://example.com/b', title: 'B'},
+  ]);
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    assert.equal(noteRows(f).length, 2);
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    assert.equal(noteRows(f).length, 1);
+    assert.equal(f.shadow.getElementById('noteCount').textContent, '1');
+    assert.equal(f.shadow.getElementById('undoBar').hidden, false);
+    assert.equal(ofAction(calls, 'deleteNote').length, 0);
+    // Undo puts it back in its place and nothing is sent.
+    f.shadow.getElementById('undo').click();
+    assert.equal(noteRows(f).length, 2);
+    assert.match(noteRows(f)[0].textContent, /First/);
+    assert.equal(f.shadow.getElementById('undoBar').hidden, true);
+    assert.equal(f.shadow.getElementById('noteCount').textContent, '2');
+    noteRows(f)[1].querySelector('[data-delete]').click();
+    await wait(5100);
+    assert.deepEqual(ofAction(calls, 'deleteNote').map(message => message.id), ['n2']);
+    assert.equal(f.shadow.getElementById('undoBar').hidden, true);
+    assert.equal(noteRows(f).length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('leaving the page drops a delete that has not expired', async () => {
+  const {f, calls} = notesFixture([{id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'}]);
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    f.w.dispatchEvent(new f.w.Event('pagehide'));
+    await wait(5100);
+    assert.equal(ofAction(calls, 'deleteNote').length, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test('a failed delete brings the note back with the error', async () => {
+  const {f, calls} = notesFixture([{id: 'n1', text: 'First', url: 'https://example.com/a', title: 'A'}], {deleteFails: true});
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    noteRows(f)[0].querySelector('[data-delete]').click();
+    await wait(5100);
+    await turn();
+    assert.equal(ofAction(calls, 'deleteNote').length, 1);
+    assert.match(f.shadow.getElementById('status').textContent, /删除失败/);
+  } finally {
+    f.close();
+  }
+});
+
+test('an empty notes list shows a graphic and no sentence', async () => {
+  const {f} = notesFixture([]);
+  try {
+    f.shadow.querySelector('[data-tab="notes"]').click();
+    await turn();
+    const empty = f.shadow.getElementById('noteEmpty');
+    assert.equal(empty.hidden, false);
+    assert.ok(empty.querySelector('svg'));
+    assert.equal(empty.textContent.trim(), '');
   } finally {
     f.close();
   }

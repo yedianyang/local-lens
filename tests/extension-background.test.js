@@ -41,19 +41,19 @@ test('background uses stored credentials/model and permits fixed endpoints only'
 test('missing pairing token makes no network request and returns recovery instruction',async()=>{
  let calls=0;const w=worker({serverToken:''},()=>{calls++;});
  const response=await w.send({action:'notes'});
- assert.equal(response.ok,false);assert.match(response.error,/连接本机服务/);assert.equal(calls,0);
+ assert.equal(response.ok,false);assert.equal(response.reconnect,true);assert.equal(response.error,'连接已失效，请重新连接。');assert.equal(calls,0);
 });
 test('invalid translation response fails instead of silently corrupting paragraph mapping',async()=>{
  const w=worker({},async()=>({ok:true,text:async()=>JSON.stringify({translations:[]})}));
  const response=await w.send({action:'translate',texts:['hello']});
  assert.equal(response.ok,false);assert.match(response.error,/数量或格式/);
 });
-test('background ask request uses explicitly saved ask model and blank reuses translation model',async()=>{
- for(const [askModel,expected] of [['qwen3:0.6b','qwen3:0.6b'],['','qwen3:4b']]){
+test('background ask request always uses the translation model and ignores a stored askModel',async()=>{
+ for(const askModel of ['qwen3:0.6b','']){
   let captured;
   const w=worker({provider:'ollama',model:'qwen3:4b',askModel},async(url,options)=>{captured={url,body:JSON.parse(options.body)};return{ok:true,text:async()=>JSON.stringify({answer:'direct answer'})};});
   const response=await w.send({action:'ask',question:'hello',askModel:'page-supplied-model'});
-  assert.equal(response.ok,true);assert.equal(captured.url,'http://127.0.0.1:47821/api/ask');assert.equal(captured.body.model,expected);
+  assert.equal(response.ok,true);assert.equal(captured.url,'http://127.0.0.1:47821/api/ask');assert.equal(captured.body.model,'qwen3:4b');
  }
 });
 test('translate and ask ask for an NDJSON stream while other requests keep plain JSON',async()=>{
@@ -87,7 +87,7 @@ test('NDJSON error line and a stream that ends without a result both fail with r
 test('auth and validation failures still arrive as plain JSON with their status',async()=>{
  const w=worker({},async()=>new Response(JSON.stringify({error:'配对已失效，请重新连接'}),{status:401,headers:{'Content-Type':'application/json'}}));
  const response=await w.send({action:'translate',texts:['hello'],requestId:'t1'});
- assert.deepEqual({...response},{ok:false,status:401,error:'配对已失效，请重新连接'});
+ assert.deepEqual({...response},{ok:false,status:401,reconnect:true,error:'连接已失效，请重新连接。'});
 });
 test('cancel aborts the matching request and reports it as cancelled',async()=>{
  const calls=[];const w=worker({},hangingFetch(calls));
@@ -156,9 +156,9 @@ test('a failed response with an unreadable body still reports its status',async(
 });
 test('error replies carry the HTTP status, for plain JSON and for NDJSON error events',async()=>{
  const plain=worker({},async()=>Response.json({error:'未授权'},{status:401}));
- assert.deepEqual({...await plain.send({action:'notes',requestId:'s1'})},{ok:false,status:401,error:'未授权'});
+ assert.deepEqual({...await plain.send({action:'notes',requestId:'s1'})},{ok:false,status:401,reconnect:true,error:'连接已失效，请重新连接。'});
  const stream=worker({},async()=>ndjson(['{"type":"error","status":403,"error":"禁止"}\n']));
- assert.deepEqual({...await stream.send({action:'translate',texts:['hi'],requestId:'s2'})},{ok:false,status:403,error:'禁止'});
+ assert.deepEqual({...await stream.send({action:'translate',texts:['hi'],requestId:'s2'})},{ok:false,status:403,reconnect:true,error:'连接已失效，请重新连接。'});
 });
 test('a body read that fails is a lost connection, not an empty success',async()=>{
  const w=worker({},async()=>({ok:true,status:200,headers:new Headers({'Content-Type':'application/json'}),text:async()=>{throw TypeError('terminated');}}));
@@ -193,4 +193,57 @@ test('translate uses the targetLanguage the page sent and reports it back',async
  const fallback=await w.send({action:'translate',texts:['hi'],requestId:'t2'});
  assert.equal(fallback.data.targetLanguage,'日本語');
  assert.deepEqual(sent,['English','日本語']);
+});
+
+test('401 and 403 from the service tell the page to reconnect',async()=>{
+ for(const status of [401,403]){
+  const w=worker({},async()=>Response.json({error:'未授权'},{status}));
+  const response=await w.send({action:'notes'});
+  assert.deepEqual({ok:response.ok,status:response.status,reconnect:response.reconnect,error:response.error},{ok:false,status,reconnect:true,error:'连接已失效，请重新连接。'});
+ }
+ const other=worker({},async()=>Response.json({error:'坏了'},{status:500}));
+ const response=await other.send({action:'notes'});
+ assert.equal(response.reconnect,undefined);assert.equal(response.error,'坏了');
+});
+test('409 from the service reaches the page unchanged, without a reconnect flag',async()=>{
+ const w=worker({},async()=>Response.json({error:'ChatGPT 登录已失效，请在管理页重新登录。'},{status:409}));
+ const response=await w.send({action:'notes'});
+ assert.deepEqual({...response},{ok:false,status:409,error:'ChatGPT 登录已失效，请在管理页重新登录。'});
+});
+test('an unreachable service is flagged offline',async()=>{
+ const w=worker({},async()=>{throw Error('Failed to fetch');});
+ const response=await w.send({action:'notes'});
+ assert.equal(response.ok,false);assert.equal(response.offline,true);
+});
+test('reconnect opens the connect page of the configured service, for extension senders only',async()=>{
+ const created=[];
+ let listener;
+ const context=vm.createContext({URL,URLSearchParams,AbortController,TextDecoder,setTimeout,clearTimeout,fetch:async()=>{},chrome:{runtime:{id:'lens',onMessage:{addListener:fn=>listener=fn}},storage:{local:{get:async defaults=>({...defaults,serverUrl:'http://localhost:49999'})}},tabs:{create:async value=>created.push(value)}}});
+ context.importScripts=(...files)=>files.forEach(file=>vm.runInContext(read(file),context));
+ vm.runInContext(read('background.js'),context);
+ const send=(message,sender)=>new Promise(resolve=>{if(listener(message,sender,resolve)===false)resolve(false);});
+ assert.equal(await send({action:'reconnect'},{id:'other',tab:{id:1}}),false);
+ assert.equal(await send({action:'reconnect'},{id:'lens',url:'chrome-extension://lens/other.html'}),false);
+ assert.equal(await send({action:'reconnect'},{id:'lens',tab:{id:2},url:'chrome-extension://lens/other.html'}),false);
+ assert.equal(created.length,0);
+ const response=await send({action:'reconnect'},{id:'lens',tab:{id:1},frameId:0,url:'https://example.com/'});
+ assert.equal(response.ok,true);
+ assert.equal((await send({action:'reconnect'},{id:'lens',url:'chrome-extension://lens/popup.html'})).ok,true);
+ assert.equal(created.length,2);assert.equal(created[0].url,'http://localhost:49999/connect.html#extension=lens');
+});
+test('deleteNote sends DELETE for that note id and rejects bad ids',async()=>{
+ const calls=[];
+ const w=worker({},async(url,options)=>{calls.push({url,method:options.method});return{ok:true,headers:{get:()=>'application/json'},text:async()=>'{"ok":true}'};});
+ const response=await w.send({action:'deleteNote',id:'abc-123'});
+ assert.equal(response.ok,true);assert.deepEqual(calls,[{url:'http://127.0.0.1:47821/api/notes/abc-123',method:'DELETE'}]);
+});
+test('model catalog accepts built-in and custom service ids only',async()=>{
+ const paths=[];
+ const w=worker({},async url=>{paths.push(url);return{ok:true,text:async()=>'{"models":[]}'};});
+ const popup={id:'lens',url:'chrome-extension://lens/popup.html'};
+ for(const provider of ['ollama','chatgpt','deepseek','openai','custom-my-1']){
+  assert.equal((await w.send({action:'models',provider},popup)).ok,true);
+ }
+ for(const provider of ['custom-','custom-UP','custom-'+'a'.repeat(33),'evil','custom-a/../b'])assert.equal((await w.send({action:'models',provider},popup)).ok,false);
+ assert.equal(paths.length,5);assert.match(paths[4],/provider=custom-my-1$/);
 });

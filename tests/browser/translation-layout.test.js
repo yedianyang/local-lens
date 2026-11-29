@@ -182,8 +182,9 @@ function layoutProblems(id, entry, {optional = false} = {}) {
   for (const key of ['textAlign', 'fontFamily', 'fontWeight', 'writingMode', 'letterSpacing']) {
     if (ts[key] !== s[key]) problems.push(`${key} ${JSON.stringify(ts[key])} differs from original ${JSON.stringify(s[key])}`);
   }
-  const sizeRatio = ts.fontSize / s.fontSize;
-  if (sizeRatio < 0.85 || sizeRatio > 1.001) problems.push(`font-size ratio ${sizeRatio.toFixed(2)} outside 0.85-1.00`);
+  // Translations are 2px larger than the original text.
+  const sizeGap = ts.fontSize - s.fontSize;
+  if (Math.abs(sizeGap - 2) > 0.5) problems.push(`font-size ${ts.fontSize}px should be the original ${s.fontSize}px + 2px`);
   if (s.lineHeight !== 'normal' && ts.lineHeight !== 'normal') {
     const mine = parseFloat(ts.lineHeight) / ts.fontSize, theirs = parseFloat(s.lineHeight) / s.fontSize;
     if (Math.abs(mine - theirs) > 0.1) problems.push(`line-height ratio ${mine.toFixed(2)} differs from original ${theirs.toFixed(2)}`);
@@ -340,6 +341,9 @@ test('a #fragment change keeps translations and a new path clears them', async (
     await page.evaluate(() => history.pushState({}, '', '/next-article'));
     await page.waitForTimeout(900);
     assert.equal(await count(), 0);
+    await page.evaluate(() => document.body.append(document.createElement('div')));
+    await page.waitForTimeout(900);
+    assert.equal(await count(), 0, 'cached text is not written onto the new path');
   } finally { await page.close(); }
 });
 
@@ -391,5 +395,25 @@ test('real mouse clicks on the panel keep the page selection and its actions', a
     await page.waitForFunction(() => window.__lens.sent.some(m => m.action === 'translate'));
     const sent = (await page.evaluate(() => window.__lens.sent)).find(m => m.action === 'translate');
     assert.match(sent.texts[0], /^When a sentence feels difficult/);
+  } finally { await page.close(); }
+});
+
+test('a failed batch keeps the translations already shown and the switch stays on', async () => {
+  const paragraphs = Array.from({length: 30}, (_, i) => `<p id="f${i}">Paragraph number ${i} of an article that keeps going.</p>`).join('');
+  const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:24px;font:16px/1.6 system-ui}p{margin:0 0 16px}</style></head><body>${paragraphs}</body></html>`);
+  try {
+    await page.evaluate(() => {
+      const send = chrome.runtime.sendMessage;
+      let translateCalls = 0;
+      chrome.runtime.sendMessage = async message => {
+        if (message.action === 'translate' && ++translateCalls === 2) throw new Error('模型不可用');
+        return send(message);
+      };
+    });
+    await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+    await page.waitForFunction(() => window.__lens.sent.filter(m => m.action === 'translate').length >= 1);
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[data-local-lens-translation]').length), 3, 'the first batch stays on the page');
+    assert.equal(await page.evaluate(() => window.__lens.shadow.getElementById('translate').getAttribute('aria-pressed')), 'true', 'the switch stays on');
   } finally { await page.close(); }
 });

@@ -116,6 +116,8 @@ test('remote providers send credentials only to fixed endpoints without tools', 
     return new Response(JSON.stringify({ choices: [{ message: { content: 'answer' } }] }));
   }});
   await request('/api/config', { providers: { openai: { apiKey: 'openai-test' }, deepseek: { apiKey: 'deepseek-test' } } }, 'PUT');
+  // The config answer probes Ollama; that is the only call so far and it carries no credentials.
+  assert.equal(calls.shift().url, 'http://127.0.0.1:11434/api/tags');
   for (const provider of ['openai', 'deepseek']) {
     assert.deepEqual(await (await request('/api/ask', { question: 'hello', context: 'page', provider, model: 'test-model' })).json(), { answer: 'answer' });
   }
@@ -170,6 +172,8 @@ test('models endpoint is authorized, validates provider and maps real catalogs',
   assert.deepEqual(await(await request('/api/models?provider=chatgpt')).json(),{models:[{id:'chat-model',name:'Chat Model'}]});
   assert.equal((await request('/api/models?provider=openai')).status,409);
   await request('/api/config',{providers:{openai:{apiKey:'secret-openai'},deepseek:{apiKey:'secret-deepseek'}}},'PUT');
+  assert.equal(calls[1].url,'http://127.0.0.1:11434/api/tags');
+  calls.splice(1,1);
   for(const provider of ['openai','deepseek'])assert.deepEqual(await(await request('/api/models?provider='+provider)).json(),{models:[{id:'upstream-model',name:'upstream-model'}]});
   assert.equal(calls[0].url,'http://127.0.0.1:11434/api/tags');
   assert.equal(calls[1].url,'https://api.openai.com/v1/models');

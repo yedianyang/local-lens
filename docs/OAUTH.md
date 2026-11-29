@@ -1,6 +1,6 @@
 # ChatGPT 登录
 
-Local Lens 使用本应用自己的 Sign in with ChatGPT 动态注册和 ChatGPT 套餐授权。适用范围是开源、本地部署应用。此功能处于官方预览阶段，账户、工作区策略和套餐额度仍由 OpenAI 决定。当前界面管理一个注册账户；不支持多账户切换。
+Local Lens 使用本应用自己的 Sign in with ChatGPT 动态注册和 ChatGPT 套餐授权。适用范围是开源、本地部署应用。此功能处于官方预览阶段，账户、工作区策略和套餐额度仍由 OpenAI 决定。当前界面管理一个注册账户；不支持多账户并存，解除绑定后可以换账户。
 
 核实日期：2026 年 11 月 13 日。协议依据是 OpenAI 官方的[概览](https://developers.openai.com/siwc/token-sharing-open-source)、[注册和登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[账户及刷新](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)、[模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[令牌参考](https://developers.openai.com/siwc/token-sharing-open-source/token-reference)和[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 
@@ -10,7 +10,9 @@ Local Lens 使用本应用自己的 Sign in with ChatGPT 动态注册和 ChatGPT
 
 每次登录都生成新的 state、OIDC nonce 和 PKCE S256 校验值。登录有效期为十分钟，新登录使旧尝试失效，包括已经开始交换但尚未保存结果的旧回调。发起或取消登录不会作废活动会话，也不会丢弃正在刷新的轮换令牌。只有新登录成功并保存凭据，或用户退出时，才作废旧会话的在途结果。回调在交换前消耗 state，取消、错误和重复回调都不能继续交换。回调客户端 ID 不得替换已有注册。只有经过 OpenAI JWKS 的 RS256 签名校验，并通过 issuer、audience、有效期、nonce、账户身份及已授予套餐权限检查后，才保存新凭据。`exp` 和 `nbf` 校验允许 60 秒时钟偏差。
 
-一个数据目录只绑定一个 ChatGPT 账户。首次登录成功后保存账户标识，退出后也保留。之后用其他账户登录会被拒绝，报错写明已绑定的账户（保存过邮箱时显示邮箱），并说明不支持切换账户；已有会话不受影响。
+一个数据目录只绑定一个 ChatGPT 账户。首次登录成功后保存账户标识，退出后也保留。之后用其他账户登录会被拒绝，报错写明已绑定的账户（保存过邮箱时显示邮箱），并提示使用该账户登录或先解除绑定；已有会话不受影响。
+
+解除绑定（`POST /api/oauth/unbind`）清除本机所有 ChatGPT 登录数据：令牌、账户标识、邮箱和客户端注册，只保留主机标识。有刷新令牌时和退出一样尝试远程撤销，失败只返回警告。之后可以用任何账户登录。状态接口返回 `boundEmail`（已绑定但未连接时保留的邮箱）和 `lastError`（最近一次登录失败的原因，成功或解除绑定后清空，只存在内存里）。
 
 模块只返回授权网址和非机密状态。授权网址不携带已保存的 ID token。访问令牌、刷新令牌和 ID token 均留在服务端，不进入扩展、浏览器存储、错误正文或日志。模块不访问 Codex 的 `auth.json`，不读取其他应用的登录状态，不访问 Claude。
 
@@ -39,7 +41,7 @@ ChatGPT 请求发往公开的 `https://api.openai.com/v1/responses`，每次设�
 
 ## 验证边界
 
-`node --test tests/oauth.test.js` 使用本地生成的 RSA 密钥和 HTTP mock，覆盖动态注册、PKCE、state 时效及一次性、取消、JWT 校验和时钟偏差、账户及权限检查、换账户报错、刷新并发、刷新令牌轮换后 ID token 校验失败、刷新响应缺字段、`invalid_grant`、退出竞态、响应大小上限、远端撤销失败和 SSE 结束条件。这些测试证明本地协议处理，没有真实登录或消耗套餐额度。
+`node --test tests/oauth.test.js` 使用本地生成的 RSA 密钥和 HTTP mock，覆盖动态注册、PKCE、state 时效及一次性、取消、JWT 校验和时钟偏差、账户及权限检查、换账户报错、解除绑定、登录失败原因记录、刷新并发、刷新令牌轮换后 ID token 校验失败、刷新响应缺字段、`invalid_grant`、退出竞态、响应大小上限、远端撤销失败和 SSE 结束条件。这些测试证明本地协议处理，没有真实登录或消耗套餐额度。
 
 以下行为只在 mock 上验证过，没有在真实 OpenAI 上验证：刷新响应是否真的会省略 `refresh_token`、`scope` 或 `expires_in`；刷新时是否轮换刷新令牌、是否返回新的 ID token；刷新令牌过期或被撤销时令牌接口是否返回 `invalid_grant`；换账户登录被拒时的实际表现；256 KiB 上限对真实 discovery、JWKS 和令牌响应是否足够。
 

@@ -349,12 +349,12 @@ test('a stale refresh invalid_grant cannot clear a newer login', async () => {
   assert.equal(h.oauth.status().connected, true);
   assert.ok(h.store.getOAuth().refresh_token);
 });
-test('switching account names the bound account and says switching is not supported', async () => {
+test('switching account names the bound account and points to unbinding', async () => {
   const h = harness();
   h.setClaims({email: 'bound@example.com'});
   await h.login();
   h.setClaims({sub: 'another-person', email: 'other@example.com'});
-  await assert.rejects(h.login(), error => /bound@example\.com/.test(error.message) && /不支持切换/.test(error.message) && !error.message.includes('other@example.com'));
+  await assert.rejects(h.login(), error => /bound@example\.com/.test(error.message) && /解除绑定/.test(error.message) && !error.message.includes('other@example.com'));
   assert.equal(h.store.getOAuth().subject, 'subject');
   assert.equal(h.oauth.status().connected, true);
 });
@@ -363,7 +363,7 @@ test('switching account without a saved email still explains the binding', async
   await h.login();
   await h.oauth.logout();
   h.setClaims({sub: 'another-person'});
-  await assert.rejects(h.login(), /不支持切换/);
+  await assert.rejects(h.login(), /解除绑定/);
   assert.equal(h.oauth.status().connected, false);
 });
 test('discovery, JWKS and token responses have a size limit', async () => {
@@ -505,4 +505,139 @@ test('a rejected token exchange says which step failed with the upstream status 
   h.setTokenPatch(()=>new Response('<html>blocked</html>',{status:403}));
   await assert.rejects(h.login(),/换取令牌，上游状态 403）/);
   assert.equal(h.oauth.status().connected,false);
+});
+test('status reports boundEmail only while bound but disconnected, and lastError null at first', async () => {
+  const h = harness();
+  h.setClaims({email: 'bound@example.com'});
+  assert.deepEqual(h.oauth.status(), {connected: false, email: null, boundEmail: null, lastError: null});
+  await h.login();
+  assert.deepEqual(h.oauth.status(), {connected: true, email: 'bound@example.com', boundEmail: null, lastError: null});
+  await h.oauth.logout();
+  assert.deepEqual(h.oauth.status(), {connected: false, email: 'bound@example.com', boundEmail: 'bound@example.com', lastError: null});
+});
+test('a failed callback records lastError and a successful one clears it', async () => {
+  const h = harness();
+  const a = await h.start();
+  await assert.rejects(h.oauth.handleCallback({state: a.searchParams.get('state'), error: 'access_denied'}));
+  assert.match(h.oauth.status().lastError, /取消/);
+  h.setScopes('openid');
+  await assert.rejects(h.login());
+  assert.match(h.oauth.status().lastError, /套餐/);
+  h.setScopes(scope);
+  await h.login();
+  assert.equal(h.oauth.status().lastError, null);
+  assert.doesNotMatch(JSON.stringify(h.oauth.status()), /secret|token/);
+});
+test('an unexpected callback failure records a safe lastError', async () => {
+  const h = harness();
+  h.setTokenPatch(() => Response.json({error: 'invalid_client'}, {status: 401}));
+  await assert.rejects(h.login());
+  assert.match(h.oauth.status().lastError, /换取令牌，上游状态 401，invalid_client/);
+});
+test('a callback with an unknown state does not write lastError', async () => {
+  const h = harness();
+  await h.start();
+  await assert.rejects(h.oauth.handleCallback({state: 'wrong', code: 'x'}));
+  assert.equal(h.oauth.status().lastError, null);
+});
+test('a callback with no pending attempt does not write lastError', async () => {
+  const h = harness();
+  await h.login();
+  await assert.rejects(h.oauth.handleCallback({state: 'old', error: 'access_denied'}));
+  assert.equal(h.oauth.status().lastError, null);
+});
+test('a stale callback failing after logout, unbind or a new login cannot write lastError', async () => {
+  for (const action of ['logout', 'unbind', 'start']) {
+    const h = harness();
+    const a = await h.start();
+    const release = h.holdTokens();
+    const stale = h.oauth.handleCallback({state: a.searchParams.get('state'), code: 'code', client_id: 'oaiapp_test'});
+    await new Promise(r => setTimeout(r, 5));
+    await (action === 'start' ? h.start() : h.oauth[action]());
+    release();
+    await assert.rejects(stale);
+    assert.equal(h.oauth.status().lastError, null, action);
+  }
+});
+test('start, logout and unbind clear an earlier lastError', async () => {
+  for (const action of ['logout', 'unbind', 'start']) {
+    const h = harness();
+    const a = await h.start();
+    await assert.rejects(h.oauth.handleCallback({state: a.searchParams.get('state'), error: 'access_denied'}));
+    assert.ok(h.oauth.status().lastError);
+    await (action === 'start' ? h.start() : h.oauth[action]());
+    assert.equal(h.oauth.status().lastError, null, action);
+  }
+});
+test('only known OAuth error codes are shown, others become 其他', async () => {
+  const h = harness();
+  let a = await h.start();
+  await assert.rejects(h.oauth.handleCallback({state: a.searchParams.get('state'), error: 'server_error'}));
+  assert.match(h.oauth.status().lastError, /server_error/);
+  a = await h.start();
+  await assert.rejects(h.oauth.handleCallback({state: a.searchParams.get('state'), error: 'evil<script>'}));
+  assert.doesNotMatch(h.oauth.status().lastError, /evil|script/);
+  assert.match(h.oauth.status().lastError, /其他/);
+  const g = harness();
+  g.setTokenPatch(() => Response.json({error: 'made_up_code'}, {status: 400}));
+  await assert.rejects(g.login());
+  assert.doesNotMatch(g.oauth.status().lastError, /made_up_code/);
+  assert.match(g.oauth.status().lastError, /其他/);
+});
+test('unbind clears every ChatGPT field except the host id, revokes the refresh token and allows another account', async () => {
+  const h = harness();
+  h.setClaims({email: 'bound@example.com'});
+  await h.login();
+  const host = h.store.getOAuth().ext_agent_host_id;
+  const result = await h.oauth.unbind();
+  assert.equal(result.connected, false);
+  assert.equal(result.revoked, true);
+  assert.deepEqual(h.store.getOAuth(), {ext_agent_host_id: host});
+  assert.ok(h.calls.some(c => c.url.endsWith('/oauth/revoke')));
+  assert.deepEqual(h.oauth.status(), {connected: false, email: null, boundEmail: null, lastError: null});
+  h.setClaims({sub: 'another-person', email: 'other@example.com'});
+  await h.login();
+  assert.equal(h.store.getOAuth().subject, 'another-person');
+  assert.equal(h.store.getOAuth().ext_agent_host_id, host);
+});
+test('unbind clears lastError, works when not connected, and warns when revocation fails', async () => {
+  const h = harness();
+  await h.login();
+  await h.oauth.logout();
+  h.setClaims({sub: 'another-person'});
+  await assert.rejects(h.login());
+  assert.ok(h.oauth.status().lastError);
+  const result = await h.oauth.unbind();
+  assert.equal(result.revoked, true);
+  assert.equal(h.oauth.status().lastError, null);
+  assert.equal(h.oauth.status().boundEmail, null);
+  const failing = harness();
+  await failing.login();
+  const oauth = createOAuth({store: failing.store, fetchImpl: async () => { throw new Error('secret'); }});
+  const warned = await oauth.unbind();
+  assert.equal(warned.revoked, false);
+  assert.match(warned.warning, /尚未确认/);
+  assert.doesNotMatch(JSON.stringify(warned), /secret/);
+  assert.deepEqual(failing.store.getOAuth(), {ext_agent_host_id: failing.store.getOAuth().ext_agent_host_id});
+});
+test('unbind during refresh cannot restore tokens', async () => {
+  const h = harness();
+  await h.login();
+  h.advance(3600 * 1000);
+  const release = h.holdTokens();
+  const refreshing = h.oauth.getAccessToken();
+  await new Promise(r => setTimeout(r, 5));
+  await h.oauth.unbind();
+  release();
+  await assert.rejects(refreshing);
+  assert.equal(h.oauth.status().connected, false);
+  assert.equal(h.store.getOAuth().refresh_token, undefined);
+  assert.equal(h.store.getOAuth().subject, undefined);
+});
+test('the account-mismatch message points to unbinding', async () => {
+  const h = harness();
+  h.setClaims({email: 'bound@example.com'});
+  await h.login();
+  h.setClaims({sub: 'another-person'});
+  await assert.rejects(h.login(), /bound@example\.com.*解除绑定/);
 });

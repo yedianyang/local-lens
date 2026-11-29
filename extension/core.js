@@ -1,6 +1,6 @@
 /* Shared, dependency-free validation for the isolated content script and worker. */
 (() => {
-  const defaults = {serverUrl:'http://127.0.0.1:47821',provider:'ollama',model:'qwen3:4b',askModel:'',targetLanguage:'简体中文'};
+  const defaults = {serverUrl:'http://127.0.0.1:47821',provider:'ollama',model:'qwen3:4b',targetLanguage:'简体中文'};
   function serverBase(value = defaults.serverUrl) {
     const url = new URL(value);
     if(url.protocol!=='http:' || !['127.0.0.1','localhost'].includes(url.hostname) || url.username || url.password || url.pathname!=='/' || url.search || url.hash) throw Error('服务地址必须是本机 HTTP 地址，例如 http://127.0.0.1:47821');
@@ -23,22 +23,31 @@
   function pageLanguage(value) {
     return typeof value==='string'&&value.trim()&&value.length<=100?value:'';
   }
+  // Same rule as the server (server/app.js). Kept here for the extension side.
+  const isServiceId=value=>typeof value==='string'&&/^(ollama|chatgpt|deepseek|openai|custom-[a-z0-9-]{1,32})$/.test(value);
   function requestFor(message, config={}) {
     const settings={...defaults,...config};
     switch(message.action) {
       case 'translate':
         if(batches(message.texts).length!==1) throw Error('每批最多 20 段、24000 字符');
         // The page names the language its paragraphs were captured for, and it wins over storage.
-        return {path:'/api/translate',method:'POST',body:{texts:message.texts,provider:settings.provider,model:settings.model,targetLanguage:pageLanguage(message.targetLanguage)||settings.targetLanguage}};
+        {
+          // A page batch may name the service and model it was planned for; storage is the fallback.
+          const named=isServiceId(message.provider)&&typeof message.model==='string'&&message.model.trim()&&message.model.length<=200;
+          return {path:'/api/translate',method:'POST',body:{texts:message.texts,provider:named?message.provider:settings.provider,model:named?message.model:settings.model,targetLanguage:pageLanguage(message.targetLanguage)||settings.targetLanguage}};
+        }
       case 'ask':
         if(typeof message.question!=='string'||!message.question.trim()||message.question.length>4000) throw Error('请输入不超过 4000 字的问题');
-        return {path:'/api/ask',method:'POST',body:{question:message.question,context:String(message.context||'').slice(0,24000),provider:settings.provider,model:settings.askModel||settings.model}};
+        return {path:'/api/ask',method:'POST',body:{question:message.question,context:String(message.context||'').slice(0,24000),provider:settings.provider,model:settings.model}};
       case 'notes': return {path:'/api/notes',method:'GET'};
       case 'saveNote': {
         const note=message.note;
         if(!note || typeof note.text!=='string'||!note.text.trim()||note.text.length>48000) throw Error('笔记为空或过长');
         return {path:'/api/notes',method:'POST',body:{text:note.text,url:String(note.url||'').slice(0,4000),title:String(note.title||'').slice(0,1000),selection:String(note.selection||'').slice(0,24000)}};
       }
+      case 'deleteNote':
+        if(typeof message.id!=='string'||!/^[A-Za-z0-9_-]{1,64}$/.test(message.id)) throw Error('笔记编号不正确');
+        return {path:'/api/notes/'+message.id,method:'DELETE'};
       default: throw Error('不允许的扩展操作');
     }
   }
@@ -52,7 +61,8 @@
   // reset() keeps an in-flight request in the slot; stop() abandons it.
   // render('') means "hide the translation". Failures back off 3, 6, 12, 24, then 30 seconds;
   // the backoff is shared by all cues and survives clear() and reset().
-  function captionTranslator(translate,render) {
+  // language() names the target language. Cached translations are kept per language.
+  function captionTranslator(translate,render,language=()=>'') {
     let sequence=0,epoch=0,current='',active=null,pending=null;
     let shownVersion=0,shownText='',failures=0,retryAt=0,retryTimer=null;
     const cache=new Map();
@@ -68,13 +78,14 @@
       shownText='';
       render('');
     }
+    const keyOf=text=>language()+'\n'+text;
     function discardPending(){if(pending){pending.resolve();pending=null;}}
     function cancelRetry(){clearTimeout(retryTimer);retryTimer=null;}
     function pump(){
       if(!pending)return;
-      if(cache.has(pending.text)){
+      if(cache.has(pending.key)){
         const task=pending;pending=null;
-        show(task.version,cache.get(task.text));
+        show(task.version,cache.get(task.key));
         task.resolve();return;
       }
       if(active)return;
@@ -87,7 +98,7 @@
       Promise.resolve().then(()=>translate(task.text)).then(result=>{
         if(!task.abandoned){failures=0;retryAt=0;}
         if(task.epoch===epoch){
-          cache.set(task.text,result);
+          cache.set(task.key,result);
           if(cache.size>200)cache.delete(cache.keys().next().value);
           if(current)show(task.version,result);
         }
@@ -115,7 +126,7 @@
         current=text;const version=++sequence;
         discardPending();
         if(!text){hide();return Promise.resolve();}
-        const result=new Promise((resolve,reject)=>{pending={text,version,epoch,resolve,reject};});
+        const result=new Promise((resolve,reject)=>{pending={text,key:keyOf(text),version,epoch,resolve,reject};});
         pump();return result;
       },
       clear,
@@ -123,5 +134,5 @@
       stop
     };
   }
-  globalThis.LocalLensCore={defaults,serverBase,isManagementUrl,batches,requestFor,translations,captionTranslator};
+  globalThis.LocalLensCore={defaults,serverBase,isManagementUrl,batches,requestFor,translations,captionTranslator,isServiceId};
 })();

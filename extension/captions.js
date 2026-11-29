@@ -16,7 +16,10 @@
  * there is no room below the caption, the original caption's container is moved up with the
  * CSS translate property (it does not touch the page's own transform) so the translation
  * still sits directly below it. stop() removes the element and puts the container back.
- * Only a change of the v parameter or leaving the video page stops a running session.
+ * Leaving the video page stops a running session. A change of the v parameter keeps it on:
+ * the caches and the shown translation are cleared and the new video's captions are translated.
+ * The target language is read from chrome.storage.local (targetLanguage) and followed live.
+ * Cached translations are kept per language.
  */
 (() => {
   if (globalThis.LocalLensCaptions) return;
@@ -51,6 +54,7 @@
     let lastHref = location.href;
     let lastVideo = videoId();
     let missing = 0;
+    let language = '';
     let moved = null; // {element, original, shift}: the caption container moved up by place()
     // Errors are reported here, because update() only rejects when the failed cue is still current.
     const translator = core.captionTranslator(async text => {
@@ -60,7 +64,23 @@
         if (timer) emit({error: error?.message || String(error)});
         throw error;
       }
-    }, render);
+    }, render, () => language);
+
+    // A changed language shows the same caption again in the new language.
+    function setLanguage(value) {
+      if (typeof value !== 'string' || value === language) return;
+      language = value;
+      translator.clear();
+    }
+    try {
+      globalThis.chrome?.storage?.local?.get('targetLanguage')?.then(
+        stored => { if (!language) setLanguage(stored?.targetLanguage); },
+        () => {},
+      );
+      globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+        if (area === 'local' && changes?.targetLanguage) setLanguage(changes.targetLanguage.newValue);
+      });
+    } catch {}
 
     function emit(changes) {
       Object.assign(state, changes);
@@ -219,7 +239,10 @@
         }
         if (videoId() !== lastVideo) {
           lastVideo = videoId();
-          stop();
+          // Same session, new video: forget the old video's translations and start over.
+          translator.stop();
+          missing = 0;
+          emit({error: '', noCaptions: false});
           return;
         }
       }

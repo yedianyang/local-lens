@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {modelEntries,fetchModelJSON,listModels} from '../server/models.js';
+import {modelEntries,fetchModelJSON} from '../server/models.js';
+import {getAdapter} from '../server/llm/index.js';
+const listModels=({provider,config,fetchImpl,timeoutMs})=>getAdapter(provider,{config,fetchImpl,timeoutMs}).listModels({});
 test('catalog identifiers fit the inference API while display labels may be longer',()=>{
  assert.throws(()=>modelEntries([{id:'x'.repeat(201)}],'id'),/模型目录格式/);
  assert.equal(modelEntries([{slug:'x'.repeat(200),display_name:'n'.repeat(300)}],'slug','display_name')[0].id.length,200);

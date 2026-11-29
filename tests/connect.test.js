@@ -38,16 +38,26 @@ test('invalid target and unavailable runtime never fetch bootstrap', async()=>{
     const h=setup(options);h.button.click();await tick();assert.equal(h.calls.length,0);assert.match(h.status(),/重试|扩展|Chrome/);h.dom.window.close();
   }
 });
-test('runtime errors and malformed acknowledgement permit retry without showing secrets', async()=>{
+test('runtime errors and malformed acknowledgement say the extension did not respond and permit retry', async()=>{
   for(const mode of ['lastError','bad']) {
     const h=setup({callback:(done,window)=>{if(mode==='lastError')window.chrome.runtime.lastError={message:'private-pair-token'};done({ok:false,error:'secret-pair-token'});}});
-    h.button.click();await tick();assert.equal(h.button.disabled,false);assert.match(h.status(),/重试/);assert.doesNotMatch(h.status(),/secret|private/);h.dom.window.close();
+    h.button.click();await tick();assert.equal(h.button.disabled,false);assert.equal(h.status(),'扩展没响应');assert.equal(h.button.textContent,'重试连接');assert.doesNotMatch(h.status(),/secret|private/);h.dom.window.close();
   }
 });
-test('bootstrap errors and malformed token are safe and retryable', async()=>{
+test('a missing acknowledgement from the extension times out as no response', async()=>{
+  const h=setup({callback:()=>{}});
+  const realSetTimeout=h.dom.window.setTimeout;
+  h.dom.window.setTimeout=(fn)=>realSetTimeout(fn,0);
+  h.button.click();await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(h.status(),'扩展没响应');assert.equal(h.button.disabled,false);
+  h.dom.window.close();
+});
+test('bootstrap errors and malformed token say the connection code failed and are retryable', async()=>{
   for(const response of [{ok:false},{ok:true,json:async()=>({token:1})}]) {
-    const h=setup({fetchImpl:async()=>response});h.button.click();await tick();assert.equal(h.button.disabled,false);assert.match(h.status(),/重试/);h.dom.window.close();
+    const h=setup({fetchImpl:async()=>response});h.button.click();await tick();assert.equal(h.button.disabled,false);assert.equal(h.status(),'取连接码失败');assert.equal(h.button.textContent,'重试连接');assert.equal(h.calls.length,0);h.dom.window.close();
   }
+  const rejected=setup({fetchImpl:async()=>{throw new Error('offline');}});
+  rejected.button.click();await tick();assert.equal(rejected.status(),'取连接码失败');rejected.dom.window.close();
 });
 test('valid target works without URLSearchParams.size (Chrome 106)', async()=>{
   let ack;

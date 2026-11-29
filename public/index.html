@@ -10,50 +10,26 @@
 <header class="top">
   <a class="brand" href="/"><span class="brand-dot" aria-hidden="true"></span>Local Lens</a>
   <nav aria-label="管理页">
-    <button class="active" data-tab="connect">模型</button>
+    <button class="active" data-tab="connect">服务</button>
     <button data-tab="notes">笔记 <span id="note-count">0</span></button>
   </nav>
-  <span id="connection" role="status" data-state="checking"></span>
+  <button id="connection" class="text-button" type="button" data-state="checking" aria-live="polite" disabled></button>
 </header>
 <main>
   <section id="connect" class="tab">
-    <h1 class="sr-only">模型</h1>
-    <div class="providers">
-      <section class="provider" aria-labelledby="name-ollama">
-        <div class="provider-head"><h2 id="name-ollama">Ollama</h2><span class="tag">本机</span><small id="ollama-status" class="provider-status"></small></div>
-        <form id="ollama-form"><input name="baseUrl" value="http://127.0.0.1:11434" required aria-label="Ollama 服务地址"><button class="secondary" type="submit">保存</button></form>
-      </section>
-      <section class="provider" aria-labelledby="name-chatgpt">
-        <div class="provider-head"><h2 id="name-chatgpt">ChatGPT</h2><span class="tag cloud">云端</span></div>
-        <p id="oauth-status" class="provider-status"></p>
-        <div class="actions">
-          <button id="oauth-login" class="primary">登录</button>
-          <button id="refresh" class="icon" aria-label="刷新登录状态" title="刷新"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/></svg></button>
-          <button id="oauth-logout" class="danger-text" hidden>退出</button>
-        </div>
-      </section>
-      <section class="provider" aria-labelledby="name-deepseek">
-        <div class="provider-head"><h2 id="name-deepseek">DeepSeek</h2><span class="tag cloud">云端</span><small id="deepseek-status" class="provider-status"></small></div>
-        <form id="deepseek-form"><input name="apiKey" type="password" placeholder="API Key" aria-label="DeepSeek API Key" autocomplete="off" required><button class="secondary" type="submit">保存</button></form>
-        <button id="deepseek-clear" class="danger-text" type="button" hidden>清除 Key</button>
-      </section>
-      <section class="provider" aria-labelledby="name-openai">
-        <div class="provider-head"><h2 id="name-openai">OpenAI API</h2><span class="tag cloud">云端</span><small id="openai-status" class="provider-status"></small></div>
-        <form id="openai-form"><input name="apiKey" type="password" placeholder="API Key" aria-label="OpenAI API Key" autocomplete="off" required><button class="secondary" type="submit">保存</button></form>
-        <button id="openai-clear" class="danger-text" type="button" hidden>清除 Key</button>
-      </section>
+    <h1 class="sr-only">服务</h1>
+    <div id="providers" class="providers"></div>
+    <form id="add-form" class="add-provider" autocomplete="off">
+      <h2>添加服务</h2>
+      <input name="name" placeholder="名称" aria-label="服务名称" maxlength="40">
+      <input name="baseUrl" placeholder="https://…/v1" aria-label="服务地址">
+      <input name="apiKey" type="password" placeholder="API Key" aria-label="API Key" autocomplete="off">
+      <button class="secondary" type="submit">添加</button>
+    </form>
+    <div class="cache-row">
+      <span class="cache-label">译文 <span id="cache-count">0</span></span>
+      <button id="cache-clear" class="danger-text" type="button">清空译文</button>
     </div>
-    <details class="pairing">
-      <summary>连接码</summary>
-      <div class="pair-fields">
-        <input id="server-address" readonly aria-label="本机服务地址">
-        <div class="input-action">
-          <input id="pair-token" type="password" readonly autocomplete="off" aria-label="连接码">
-          <button id="toggle-token" class="secondary" type="button">显示</button>
-          <button id="copy-token" class="secondary" type="button">复制</button>
-        </div>
-      </div>
-    </details>
   </section>
   <section id="notes" class="tab" hidden>
     <h1 class="sr-only">笔记</h1>

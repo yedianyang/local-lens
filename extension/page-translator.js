@@ -1,23 +1,30 @@
 /* Whole-page bilingual reading engine. Needs LocalLensCore (core.js) loaded first.
  *
- * LocalLensPageTranslator.create({translate, onState}) returns a translator:
+ * LocalLensPageTranslator.create({translate, onState, concurrency}) returns a translator:
  *   translate(texts, signal, targetLanguage) -> Promise<string[] | {translations, targetLanguage}>
  *     one translation per text, same order. targetLanguage is the setting text sent with the
  *     request. A reply object may name the language really used. That one decides what is shown.
- *     The signal aborts when the translator stops, pauses or the page changes.
+ *     The signal aborts when the translator stops, pauses, fails or the page changes.
+ *   concurrency   most requests in flight at once, 1 when not given. Batches start small and grow.
+ *     Every batch inserts its own translations when it returns.
  *   onState(state) receives a fresh object after every change:
- *     state    'off' | 'on' | 'paused'   'paused' keeps translations but processes nothing new.
+ *     state    'off' | 'on' | 'paused' | 'error'
+ *              'paused' keeps translations but processes nothing new.
+ *              'error' keeps the translations already shown, processes nothing new and the switch
+ *              stays on. retry() or start() continues with the blocks that have no translation.
  *     done     number of blocks that show a translation.
  *     total    number of translatable blocks found on the page.
  *     skipped  number of blocks left alone because a translation there would be clipped.
  *     busy     a model request is in flight.
- *     error    message of the last failed request, '' otherwise. A failure turns the state 'off'
- *              and removes every translation. Finished texts stay cached, so start() retries fast.
- *   translator.start()   turn on, or resume after pause().
+ *     error    message of the first failed request, '' otherwise.
+ *   translator.start()   turn on, or resume after pause() or an error.
+ *   translator.retry()   leave the error state and request only the blocks without a translation.
  *   translator.pause()   stop processing new content, keep translations.
  *   translator.stop()    turn off and remove every translation. The text cache is kept.
  *   translator.reset()   stop() and forget the cache. Use it when the page changes.
  *   translator.setLanguage(name)   target language name from the settings, used for lang="".
+ *     A new name removes the translations of the old language in every state.
+ *   translator.setConcurrency(n)   limit for the next scan, a whole number from 1 to 8.
  *   translator.state     current state string.
  *
  * Each translation is one element with the data-local-lens-translation attribute, appended
@@ -44,6 +51,7 @@
   const AUTO_HEIGHTS = new Set(['', 'auto', 'min-content', 'max-content', 'fit-content', 'stretch', 'initial', 'unset']);
   const MAX_TEXT = 24000;
   const DEBOUNCE_MS = 450;
+  const MAX_CONCURRENCY = 8;
 
   const LANGS = [
     ['zh-TW', /繁體|繁体|traditional chinese|^zh-(tw|hk|hant)/],
@@ -206,7 +214,7 @@
     return true;
   }
 
-  // Unitless line-height ratio of the source, so a smaller translation keeps the same rhythm.
+  // Unitless line-height ratio of the source, so the larger translation keeps the same rhythm.
   function lineRatio(el) {
     const style = getComputedStyle(el);
     const size = parseFloat(style.fontSize);
@@ -219,7 +227,7 @@
       'display:block', 'position:static', 'float:none', 'clear:none', 'box-sizing:border-box',
       'margin:0 0 .6em', 'padding:0', 'border:0', 'background:none', 'box-shadow:none',
       'inline-size:auto', 'min-inline-size:0', 'max-inline-size:100%', 'block-size:auto', 'max-block-size:none',
-      'font-family:inherit', 'font-style:inherit', 'font-weight:inherit', 'font-size:.95em', 'line-height:' + lineHeight,
+      'font-family:inherit', 'font-style:inherit', 'font-weight:inherit', 'font-size:calc(1em + 2px)', 'line-height:' + lineHeight,
       'text-align:inherit', 'text-indent:inherit', 'letter-spacing:inherit', 'writing-mode:inherit', 'direction:inherit',
       'text-transform:none', 'text-decoration:none', 'white-space:pre-line', 'overflow-wrap:anywhere',
       'color:inherit', 'opacity:.84', 'visibility:inherit', 'pointer-events:auto',
@@ -228,7 +236,9 @@
 
   const pageKey = () => location.origin + location.pathname + location.search;
 
-  function create({translate, onState}) {
+  const limitFor = value => Math.min(MAX_CONCURRENCY, Math.max(1, Math.floor(Number(value)) || 1));
+
+  function create({translate, onState, concurrency: initialConcurrency}) {
     const tracked = new Map();
     const cache = new Map();
     const CACHE_LIMIT = 3000;
@@ -244,6 +254,7 @@
     let skipped = 0;
     let error = '';
     let startedOn = '';
+    let concurrency = limitFor(initialConcurrency);
 
     const keyOf = (text, language = name) => language + '\u0000' + text;
     const current = run => run === generation && state === 'on' && pageKey() === startedOn;
@@ -349,6 +360,8 @@
 
     // Re-checks the group (reads), then inserts every translation (writes).
     function render(group, translations) {
+      // A navigation after the round began leaves the old page's text out of the new page.
+      if (pageKey() !== startedOn) return;
       const ready = [];
       group.forEach(({el, text}, index) => {
         if (el.isConnected && sourceOf(el) === text && layoutAllows(el)) {
@@ -377,6 +390,8 @@
 
     async function scan() {
       if (state !== 'on') return;
+      // The page changed under this round. Navigation handling stops or restarts the translator.
+      if (pageKey() !== startedOn) return;
       if (busy) {
         again = true;
         return;
@@ -397,43 +412,56 @@
           owners.get(entry.text).push(entry);
         }
         emit();
+        const batches = growingBatches([...owners.keys()]);
+        if (batches.length) controller = new AbortController();
+        const signal = controller?.signal;
         let mismatches = 0;
-        for (const texts of growingBatches([...owners.keys()])) {
-          if (!current(run)) break;
-          const sentIn = name;
-          controller = new AbortController();
-          const reply = await translate(texts, controller.signal, sentIn);
-          if (!current(run)) break;
-          controller = null;
-          // The reply may name the language the model really used. That one decides the cache.
-          const translations = Array.isArray(reply) ? reply : reply?.translations;
-          const used = (!Array.isArray(reply) && typeof reply?.targetLanguage === 'string' && reply.targetLanguage.trim()) || sentIn;
-          if (!Array.isArray(translations) || translations.length !== texts.length) throw Error('模型返回的译文数量或格式不正确，请重试');
-          texts.forEach((text, index) => {
-            const key = keyOf(text, used);
-            cache.delete(key); // re-inserting moves the key to the newest end
-            cache.set(key, translations[index]);
-          });
-          // Long sessions on endless pages keep adding text. Drop the oldest entries past the cap.
-          for (const key of cache.keys()) { if (cache.size <= CACHE_LIMIT) break; cache.delete(key); }
-          if (used !== name) {
-            // The target language changed while the request ran, or the reply used another
-            // language. Keep the result for its own language only, and scan again.
-            if (used !== sentIn && name === sentIn && mismatches++ > 0) throw Error('译文语言与设置不一致，请重试');
-            again = true;
-            break;
+        let next = 0;
+        let stopped = false;
+        const worker = async () => {
+          while (!stopped && next < batches.length && current(run)) {
+            const texts = batches[next++];
+            const sentIn = name;
+            const reply = await translate(texts, signal, sentIn);
+            // A superseded round (language or service changed) shows nothing and reports no failure.
+            // A valid reply is still kept under the language it used, and the next scan shows it.
+            const superseded = run !== generation && state === 'on' && pageKey() === startedOn;
+            if (!current(run) && !superseded) return;
+            // The reply may name the language the model really used. That one decides the cache.
+            const translations = Array.isArray(reply) ? reply : reply?.translations;
+            const used = (!Array.isArray(reply) && typeof reply?.targetLanguage === 'string' && reply.targetLanguage.trim()) || sentIn;
+            if (!Array.isArray(translations) || translations.length !== texts.length) {
+              if (superseded) return;
+              throw Error('模型返回的译文数量或格式不正确，请重试');
+            }
+            texts.forEach((text, index) => {
+              const key = keyOf(text, used);
+              cache.delete(key); // re-inserting moves the key to the newest end
+              cache.set(key, translations[index]);
+            });
+            // Long sessions on endless pages keep adding text. Drop the oldest entries past the cap.
+            for (const key of cache.keys()) { if (cache.size <= CACHE_LIMIT) break; cache.delete(key); }
+            if (superseded) return;
+            if (used !== name) {
+              // The target language changed while the request ran, or the reply used another
+              // language. Keep the result for its own language only, and scan again.
+              if (used !== sentIn && name === sentIn && mismatches++ > 0) throw Error('译文语言与设置不一致，请重试');
+              again = true;
+              stopped = true;
+              return;
+            }
+            const group = texts.flatMap(text => owners.get(text));
+            render(group, group.map(entry => cache.get(keyOf(entry.text))));
+            emit();
           }
-          const group = texts.flatMap(text => owners.get(text));
-          render(group, group.map(entry => cache.get(keyOf(entry.text))));
-          emit();
-        }
+        };
+        await Promise.all(Array.from({length: Math.min(concurrency, batches.length)}, worker));
       } catch (failure) {
         if (current(run)) {
-          // The switch and the page must agree: back to off, translations removed. The cache
-          // keeps finished batches, so starting again only requests what failed.
+          // Translations already shown stay and the switch stays on. The cache and the tracked
+          // blocks keep finished batches, so a retry only requests what is still missing.
           halt();
-          removeAll();
-          state = 'off';
+          state = 'error';
           error = failure?.message || String(failure);
         }
       } finally {
@@ -446,6 +474,7 @@
 
     function start() {
       if (state === 'on') return;
+      // Leaving 'error' keeps the shown translations. collect() only returns untranslated blocks.
       halt();
       state = 'on';
       error = '';
@@ -471,22 +500,47 @@
       emit();
     }
 
+    // Ends the round in flight and scans again. Shown translations stay.
+    function newRound() {
+      generation++;
+      controller?.abort();
+      controller = null;
+    }
+
+    function retry() {
+      if (state === 'error') start();
+    }
+
     function reset() {
       stop();
       cache.clear();
     }
 
     return {
-      start, pause, stop, reset,
-      // A new target language replaces translations already on the page.
+      start, pause, stop, reset, retry,
+      // The service changed: abort requests in flight and rescan with the current concurrency.
+      restart() {
+        if (state !== 'on') return;
+        newRound();
+        scan();
+      },
+      setConcurrency(value) {
+        concurrency = limitFor(value);
+      },
+      // A new target language replaces translations already on the page, in every state.
       setLanguage(value) {
         const next = String(value || '').trim();
         if (next === name) return;
         name = next;
-        if (state !== 'on') return;
+        const shown = tracked.size > 0;
         removeAll();
-        // A request in flight notices the change when it returns and scans again by itself.
-        if (!controller) scan();
+        if (state === 'on') {
+          // Results and failures of the old language round are ignored.
+          newRound();
+          scan();
+        } else if (shown) {
+          emit();
+        }
       },
       get state() {
         return state;

@@ -2,7 +2,7 @@
 (() => {
   const commands=new Set(['open','translatePage','translateSelection']);
   const files=['core.js','captions.js','page-translator.js','content.js'];
-  const PAGE_CHANGED='页面已切换，请重试。';
+  const PAGE_CHANGED='网页已切换，请重新打开。';
   const OPEN_FAILED='无法在此页面打开阅读助手。请刷新普通网页后重试。';
   function validatePage(value,base){
     let page;try{page=new URL(value);}catch{throw Error('无法读取当前网页地址，请刷新后重试。');}
@@ -36,7 +36,7 @@
     if(id===undefined){const [tab]=await chrome.tabs.query({active:true,currentWindow:true});id=tab?.id;}
     if(!Number.isInteger(id))throw Error('找不到当前网页，请重新打开阅读助手。');
     const initial=await chrome.tabs.get(id);validatePage(initial.url,base);
-    if(options.expectedUrl&&initial.url!==options.expectedUrl)throw Error('页面已切换，请重新选择文字后重试。');
+    if(options.expectedUrl&&initial.url!==options.expectedUrl)throw Error(PAGE_CHANGED);
     const pageUrl=initial.url;
     const assertSamePage=async()=>{
       if((await chromeCall(chrome.tabs.get(id))).url!==pageUrl)throw Error(PAGE_CHANGED);

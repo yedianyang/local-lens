@@ -61,11 +61,11 @@ test('over-long selection reports the same error as the floating panel without t
  assert.equal(f.executions.length,0);
 });
 test('navigation during injection does not dispatch a command to the new page',async()=>{
- const f=fixture();f.afterInject='https://elsewhere.test/';await assert.rejects(f.entry.open(f.chrome,{command:'translatePage'}),/页面已切换/);assert.equal(f.messages.length,0);
+ const f=fixture();f.afterInject='https://elsewhere.test/';await assert.rejects(f.entry.open(f.chrome,{command:'translatePage'}),/网页已切换，请重新打开。/);assert.equal(f.messages.length,0);
 });
 test('injected probe returns a marker instead of throwing when the document already navigated',async()=>{
  const f=fixture();f.documentUrl='https://example.com/next';
- await assert.rejects(f.entry.open(f.chrome,{command:'translatePage'}),/页面已切换/);
+ await assert.rejects(f.entry.open(f.chrome,{command:'translatePage'}),/网页已切换，请重新打开。/);
  assert.equal(f.executions.length,1);assert.equal(f.messages.length,0);
  assert.equal(f.context.__localLensServerUrl,undefined);
 });
@@ -75,6 +75,12 @@ test('a probe without a usable result never injects files or sends a command',as
   await assert.rejects(f.entry.open(f.chrome,{command:'open'}));
   assert.equal(f.executions.length,1);assert.equal(f.messages.length,0);
  }
+});
+test('every page-switched error uses the one agreed wording',async()=>{
+ const stale=fixture('https://example.com/new');
+ await assert.rejects(stale.entry.open(stale.chrome,{tabId:7,command:'translateSelection',text:'x',expectedUrl:'https://example.com/old'}),{message:'网页已切换，请重新打开。'});
+ const moved=fixture();moved.afterInject='https://elsewhere.test/';
+ await assert.rejects(moved.entry.open(moved.chrome,{command:'translatePage'}),{message:'网页已切换，请重新打开。'});
 });
 test('both page-switched messages from the content script reach the caller',async()=>{
  for(const error of ['页面已切换，请重试。','网页已切换，请重新打开翻译。']){
@@ -90,6 +96,6 @@ test('content script errors pass through while unexpected Chrome failures get a 
 });
 test('context-menu snapshot cannot be applied after its source tab navigates before entry begins',async()=>{
  const f=fixture('https://example.com/new');
- await assert.rejects(f.entry.open(f.chrome,{tabId:7,command:'translateSelection',text:'from old page',expectedUrl:'https://example.com/old'}),/页面已切换/);
+ await assert.rejects(f.entry.open(f.chrome,{tabId:7,command:'translateSelection',text:'from old page',expectedUrl:'https://example.com/old'}),/网页已切换，请重新打开。/);
  assert.equal(f.executions.length,0);assert.equal(f.messages.length,0);
 });
