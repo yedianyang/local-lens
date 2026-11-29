@@ -1,14 +1,16 @@
 (() => {
   'use strict';
 
-  const { dom, createApi, createToastUndo, createProvidersView, createNotesView } = globalThis.LocalLensAdmin;
+  const { dom, createApi, createToastUndo, createProvidersView, createNotesView, createArticlesView } = globalThis.LocalLensAdmin;
   const { $ } = dom;
   const api = createApi();
   const undo = createToastUndo({ toastEl: $('#toast'), undoMs: 5000, onChange: renderPending });
   const providersView = createProvidersView({ api, undo, dom });
   const notesView = createNotesView({ api, undo, dom });
-  const views = { connect: providersView, notes: notesView };
+  const articlesView = createArticlesView({ api, undo, dom });
+  const views = { connect: providersView, notes: notesView, articles: articlesView };
   const secondaryTabs = Object.keys(views).filter(id => id !== 'connect');
+  let activeTab = 'connect';
 
   function renderPending() {
     for (const view of Object.values(views)) view.syncPending?.();
@@ -26,6 +28,9 @@
   }
 
   function showTab(button) {
+    const prev = activeTab;
+    activeTab = button.dataset.tab;
+    if (prev !== activeTab) views[prev]?.onLeave?.();
     for (const section of document.querySelectorAll('.tab')) section.hidden = section.id !== button.dataset.tab;
     for (const other of document.querySelectorAll('nav button')) other.classList.toggle('active', other === button);
     if (button.dataset.tab !== 'connect') refreshTab(button.dataset.tab);

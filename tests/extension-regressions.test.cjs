@@ -58,6 +58,7 @@ test('E1: second add after a failed refresh creates a separate ID and sends no i
   const w = await dashboard(async (url,{method='GET',body}={}) => {
     if (url==='/api/bootstrap') return json({token:'paired'});
     if (url==='/api/notes') return json({notes:[]});
+    if (url==='/api/articles') return json({articles:[],total:0,allCount:0});
     if (url==='/api/config' && method==='GET' && failRefresh) throw Error('offline');
     if (url==='/api/config' && method==='PUT') {
       for (const [id, data] of Object.entries(JSON.parse(body).providers)) providers[id] = {...providers[id],...data,kind:'openai-compatible'};
@@ -372,6 +373,7 @@ test('cache count shows before clear, after confirmation expires, and after a va
   const w = await dashboard(async (url,{method='GET'}={}) => {
     if (url==='/api/bootstrap') return json({token:'paired'});
     if (url==='/api/notes') return json({notes:[]});
+    if (url==='/api/articles') return json({articles:[],total:0,allCount:0});
     if (url==='/api/translations' && method==='DELETE') { deletes++; entries=0; return json({ok:true}); }
     return json({providers:{},oauth:{},translationCache:{entries}});
   });
@@ -431,6 +433,7 @@ test('cache count does not regress when a pre-clear refresh finishes after the c
   const w=await dashboard(async (url,{method='GET'}={})=>{
     if (url==='/api/bootstrap') return json({token:'paired'});
     if (url==='/api/notes') return json({notes:[]});
+    if (url==='/api/articles') return json({articles:[],total:0,allCount:0});
     if (url==='/api/translations' && method==='DELETE') { entries=0; return json({ok:true}); }
     if (++gets===2) return {ok:true,json:()=>delayedBody.promise};
     return json({providers:{},oauth:{},translationCache:{entries}});

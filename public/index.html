@@ -12,6 +12,7 @@
   <nav aria-label="管理页">
     <button class="active" data-tab="connect">服务</button>
     <button data-tab="notes">笔记 <span id="note-count">0</span></button>
+    <button data-tab="articles">文章 <span id="article-count">0</span></button>
   </nav>
   <button id="connection" class="text-button" type="button" data-state="checking" aria-live="polite" disabled></button>
 </header>
@@ -36,6 +37,15 @@
     <div class="toolbar"><button id="export-notes" class="secondary">导出 JSON</button></div>
     <div id="notes-list"></div>
   </section>
+  <section id="articles" class="tab" hidden>
+    <div id="articles-library">
+      <h1 class="sr-only">文章</h1>
+      <input id="articles-search" type="search" aria-label="搜索文章" placeholder="搜索文章" maxlength="1000">
+      <div id="articles-list"></div>
+      <button id="articles-more" class="secondary" type="button" hidden>加载更多</button>
+    </div>
+    <article id="articles-reader" hidden></article>
+  </section>
 </main>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <script src="/lib/dom.js"></script>
@@ -43,6 +53,7 @@
 <script src="/lib/toast-undo.js"></script>
 <script src="/lib/providers-view.js"></script>
 <script src="/lib/notes-view.js"></script>
+<script src="/lib/articles-view.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -26,6 +26,7 @@ test('dashboard keeps failed remote revocation warning visible after logout', as
     if (path === '/api/bootstrap') return { token: 'test' };
     if (path === '/api/config') return { providers: {}, oauth: { connected } };
     if (path === '/api/notes') return { notes: [] };
+    if (path === '/api/articles') return { articles: [], total: 0, allCount: 0 };
     if (path === '/api/oauth/logout') { connected = false; return { ok: true, revoked: false, warning }; }
     throw new Error('unexpected request');
   } });
@@ -77,6 +78,7 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
     if (method === 'GET' && path === '/api/config') return reply(server.config);
     if (method === 'PUT' && path === '/api/config') return reply(server.config);
     if (method === 'GET' && path === '/api/notes') return reply({ notes: server.notes });
+    if (method === 'GET' && path === '/api/articles') return reply({ articles: [], total: 0, allCount: 0 });
     if (method === 'DELETE' && path.startsWith('/api/notes/')) return reply({ ok: true });
     if (method === 'POST' && path === '/api/oauth/logout') {
       server.config = { ...server.config, oauth: { connected: false } };
@@ -725,6 +727,7 @@ test('opening with #provider-<id> scrolls to and focuses that card', async () =>
     if (path === '/api/bootstrap') return { token: 'test' };
     if (path === '/api/config') return richConfig();
     if (path === '/api/notes') return { notes: [] };
+    if (path === '/api/articles') return { articles: [], total: 0, allCount: 0 };
     throw new Error('unexpected request');
   } });
   await startDashboard(dom);
