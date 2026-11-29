@@ -5,7 +5,7 @@ import {JSDOM} from 'jsdom';
 
 // Load the content scripts the way reader-entry.js injects them (fix plan, convention 1).
 // captions.js belongs to another work package; it is skipped only while it does not exist yet.
-const INJECTED_FILES = ['core.js', 'captions.js', 'page-translator.js', 'content.js'];
+const INJECTED_FILES = ['core.js', 'dom-extract.js', 'captions.js', 'page-translator.js', 'content.js'];
 const extensionFile = name => new URL('../extension/' + name, import.meta.url);
 const injected = INJECTED_FILES
   .filter(name => name !== 'captions.js' || existsSync(extensionFile(name)))

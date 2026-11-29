@@ -1,4 +1,4 @@
-/* Whole-page bilingual reading engine. Needs LocalLensCore (core.js) loaded first.
+/* Whole-page bilingual reading engine. Needs core.js and dom-extract.js loaded first.
  *
  * LocalLensPageTranslator.create({translate, onState, concurrency}) returns a translator:
  *   translate(texts, signal, targetLanguage) -> Promise<string[] | {translations, targetLanguage}>
@@ -33,23 +33,10 @@
 (() => {
   if (globalThis.LocalLensPageTranslator) return;
   const core = globalThis.LocalLensCore;
+  const {TRANSLATION, OWN, sourceOf, collectReadableBlocks} = globalThis.LocalLensDomExtract;
 
-  const TRANSLATION = '[data-local-lens-translation]';
-  const OWN = TRANSLATION + ',#local-lens,#local-lens-card,[data-local-lens-captions]';
-  // Keep "p,li," first: tests count scans by this prefix.
-  const BLOCKS = 'p,li,blockquote,h1,h2,h3,h4,h5,h6,figcaption,dt,dd,td,th,caption,summary,div,section,article,aside,header,footer,main';
-  // Blocks that need a sentence, not a label, before they count as reading text.
-  const GENERIC = new Set(['div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'td', 'th', 'dd']);
-  // A source block holds inline content only. Any of these inside means a smaller block owns the text.
-  const NESTED = BLOCKS + ',ul,ol,dl,table,pre,figure,form,fieldset,hr,nav,menu,address,details,hgroup,iframe,video,audio,canvas,input,textarea,select,button,[contenteditable]:not([contenteditable="false"])';
-  const SKIP = 'pre,code,kbd,samp,nav,menu,button,select,textarea,input,option,svg,script,style,noscript,template,'
-    + '[role="navigation"],[role="menu"],[role="menubar"],[role="menuitem"],[role="button"],[role="toolbar"],[role="tablist"],[role="tab"],[role="listbox"],[role="option"],'
-    + '[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[aria-hidden="true"],' + OWN;
-  const IGNORED_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'canvas', 'iframe', 'textarea', 'select', 'input', 'button']);
-  const CODE_TAGS = new Set(['code', 'kbd', 'samp', 'var']);
   const READABLE_DISPLAY = new Set(['block', 'flow-root', 'list-item', 'inline-block', 'table-cell', 'table-caption']);
   const AUTO_HEIGHTS = new Set(['', 'auto', 'min-content', 'max-content', 'fit-content', 'stretch', 'initial', 'unset']);
-  const MAX_TEXT = 24000;
   const DEBOUNCE_MS = 450;
   const MAX_CONCURRENCY = 8;
 
@@ -94,82 +81,6 @@
     if (!value) return '';
     for (const [tag, pattern] of LANGS) if (pattern.test(value)) return tag;
     return /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(value) ? value : '';
-  }
-
-  // Elements whose descendants all keep their spaces, whatever the inner markup is.
-  const SPACED_TAGS = new Set(['code', 'kbd', 'samp', 'pre']);
-  const keepsSpaces = (name, style) => SPACED_TAGS.has(name) || /^(pre|pre-wrap|break-spaces)$/.test(style.whiteSpace);
-
-  // Source text of a block: <br> becomes a line break, hidden and non-text content is left out.
-  // prose is the same text without code, so a block made only of code is not reading text.
-  // Text is collected as segments with a keep flag, so no marker character can clash with the page.
-  function readText(root) {
-    const segments = [];
-    let prose = '';
-    const visit = (node, visible, inCode, keep, inTag) => {
-      for (const child of node.childNodes) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          if (!visible) continue;
-          const value = keep ? child.nodeValue : child.nodeValue.replace(/\s+/g, ' ');
-          segments.push({value, keep});
-          if (!inCode) prose += value;
-          continue;
-        }
-        if (child.nodeType !== Node.ELEMENT_NODE) continue;
-        const name = child.localName;
-        if (IGNORED_TAGS.has(name) || child.hidden || child.matches(OWN)) continue;
-        const style = getComputedStyle(child);
-        if (style.display === 'none') continue;
-        const shown = !['hidden', 'collapse'].includes(style.visibility);
-        if (name === 'br') {
-          if (visible && shown) segments.push({value: '\n', keep: false});
-          continue;
-        }
-        const tag = inTag || SPACED_TAGS.has(name);
-        visit(child, shown, inCode || CODE_TAGS.has(name), tag || keepsSpaces(name, style), tag);
-      }
-    };
-    const rootStyle = getComputedStyle(root);
-    visit(root, rootStyle.visibility !== 'hidden', false, keepsSpaces(root.localName, rootStyle), SPACED_TAGS.has(root.localName));
-    return {text: joinSegments(segments), prose: prose.trim()};
-  }
-
-  // Joins the segments. Spaces around a line break and at both ends go, unless a segment keeps them.
-  function joinSegments(segments) {
-    const chars = [];
-    for (const {value, keep} of segments) for (const ch of value) chars.push({ch, keep});
-    const loose = item => /\s/.test(item.ch) && !item.keep;
-    const out = chars.filter((item, i) => {
-      if (item.ch !== ' ' || item.keep) return true;
-      let j = i - 1;
-      while (j >= 0 && chars[j].ch === ' ' && !chars[j].keep) j--;
-      if (j >= 0 && chars[j].ch === '\n' && !chars[j].keep) return false;
-      j = i + 1;
-      while (j < chars.length && chars[j].ch === ' ' && !chars[j].keep) j++;
-      return !(j < chars.length && chars[j].ch === '\n' && !chars[j].keep);
-    });
-    let start = 0;
-    let end = out.length;
-    while (start < end && loose(out[start])) start++;
-    while (end > start && loose(out[end - 1])) end--;
-    return out.slice(start, end).map(item => item.ch).join('');
-  }
-
-  function sentenceLike(text) {
-    const words = text.split(/\s+/).filter(word => /\p{L}/u.test(word)).length;
-    if (words >= 4) return true;
-    if (words >= 2 && /[.!?。！？]/.test(text)) return true;
-    // Scripts written without spaces.
-    return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]{8,}/u.test(text);
-  }
-
-  // Returns the source text when el is a block of reading text, otherwise null.
-  function sourceOf(el) {
-    if (el.closest(SKIP) || el.querySelector(NESTED) || !el.getClientRects().length) return null;
-    const {text, prose} = readText(el);
-    if (text.length < 2 || text.length > MAX_TEXT || !/\p{L}/u.test(prose)) return null;
-    if (GENERIC.has(el.localName) && !sentenceLike(prose)) return null;
-    return text;
   }
 
   function overflowY(style) {
@@ -330,9 +241,7 @@
       }
       const found = [];
       let unsafe = 0;
-      for (const el of document.querySelectorAll(BLOCKS)) {
-        const text = sourceOf(el);
-        if (text === null) continue;
+      for (const {el, text} of collectReadableBlocks()) {
         if (!layoutAllows(el)) {
           unsafe++;
           continue;

@@ -15,7 +15,7 @@ function deferred() {
   return {promise, resolve, reject};
 }
 const extractions = read('tests/extension-dom.test.js');
-const injected = ['core.js','captions.js','page-translator.js','content.js'].map(name => ({name,source:read('extension/'+name)}));
+const injected = ['core.js','dom-extract.js','captions.js','page-translator.js','content.js'].map(name => ({name,source:read('extension/'+name)}));
 const fixture = new Function('JSDOM','injected',extractions.slice(extractions.indexOf('function fixture('),extractions.indexOf("test('DOM translation"))+'\nreturn fixture;')(JSDOM,injected);
 const ok = (texts, value = 'New') => ({ok:true,data:{translations:texts.map(() => value)}});
 const gone = {ok:false,status:401,reconnect:true,error:'连接已失效，请重新连接。'};
@@ -160,7 +160,7 @@ test('E4: an old language error cannot prevent the new language result', async (
   const w = new JSDOM('<p>Paragraph</p>',{url:'https://example.com/a',runScripts:'outside-only',pretendToBeVisual:true}).window;
   try {
     w.HTMLElement.prototype.getClientRects = () => [{}];
-    for (const {source} of injected.slice(0,3)) w.eval(source);
+    for (const file of ['core.js', 'dom-extract.js', 'page-translator.js']) w.eval(read('extension/'+file));
     const states = [], requests = [], old = deferred();
     const translator = w.LocalLensPageTranslator.create({
       onState: state=>states.push(state),

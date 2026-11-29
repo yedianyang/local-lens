@@ -5,6 +5,7 @@ import {JSDOM} from 'jsdom';
 
 const read = name => readFileSync(new URL('../extension/' + name, import.meta.url), 'utf8');
 const core = read('core.js');
+const extract = read('dom-extract.js');
 const engine = read('page-translator.js');
 const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -14,6 +15,7 @@ function fixture(html, translate = async texts => texts.map(text => '译 ' + tex
   const w = dom.window;
   w.HTMLElement.prototype.getClientRects = () => [{}];
   w.eval(core);
+  w.eval(extract);
   w.eval(engine);
   const requests = [];
   const states = [];

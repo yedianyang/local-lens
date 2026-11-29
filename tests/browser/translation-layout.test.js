@@ -16,7 +16,7 @@ mkdirSync(shotDir, {recursive: true});
 
 // Inject the files the extension injects, in the same order (fix plan, convention 1).
 // captions.js belongs to another work package; it is skipped only while it does not exist yet.
-const INJECTED_FILES = ['core.js', 'captions.js', 'page-translator.js', 'content.js'];
+const INJECTED_FILES = ['core.js', 'dom-extract.js', 'captions.js', 'page-translator.js', 'content.js'];
 const injectedFiles = INJECTED_FILES.filter(file => file !== 'captions.js' || existsSync(new URL('extension/' + file, root)));
 
 // Stands in for chrome.runtime: records model requests and returns Chinese text of a similar length.

@@ -14,7 +14,7 @@ const read = path => readFileSync(new URL(path, root), 'utf8');
 const outDir = fileURLToPath(new URL('artifacts/ui/screens/', root));
 mkdirSync(outDir, {recursive: true});
 
-const INJECTED_FILES = ['core.js', 'captions.js', 'page-translator.js', 'content.js'];
+const INJECTED_FILES = ['core.js', 'dom-extract.js', 'captions.js', 'page-translator.js', 'content.js'];
 const VIEWPORTS = [{name: '375', width: 375, height: 812}, {name: '1440', width: 1440, height: 900}];
 const SCHEMES = ['light', 'dark'];
 const EXTENSION_ID = 'a'.repeat(32);
