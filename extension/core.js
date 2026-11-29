@@ -1,6 +1,18 @@
 /* Shared, dependency-free validation for the isolated content script and worker. */
 (() => {
   const defaults = {serverUrl:'http://127.0.0.1:47821',provider:'ollama',model:'qwen3:4b',targetLanguage:'简体中文'};
+  const ACTIONS = Object.freeze({
+    config: Object.freeze({scope: 'popup', streamed: false, cancellable: false}),
+    models: Object.freeze({scope: 'popup', streamed: false, cancellable: false}),
+    translate: Object.freeze({scope: 'content', streamed: true, cancellable: true}),
+    ask: Object.freeze({scope: 'content', streamed: true, cancellable: true}),
+    notes: Object.freeze({scope: 'content', streamed: false, cancellable: false}),
+    saveNote: Object.freeze({scope: 'content', streamed: false, cancellable: false}),
+    deleteNote: Object.freeze({scope: 'content', streamed: false, cancellable: false})
+  });
+  function actionMeta(action) {
+    return typeof action === 'string' && Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : null;
+  }
   function serverBase(value = defaults.serverUrl) {
     const url = new URL(value);
     if(url.protocol!=='http:' || !['127.0.0.1','localhost'].includes(url.hostname) || url.username || url.password || url.pathname!=='/' || url.search || url.hash) throw Error('服务地址必须是本机 HTTP 地址，例如 http://127.0.0.1:47821');
@@ -28,6 +40,10 @@
   function requestFor(message, config={}) {
     const settings={...defaults,...config};
     switch(message.action) {
+      case 'config': return {path:'/api/config',method:'GET'};
+      case 'models':
+        if(!isServiceId(message.provider)) throw Error('模型服务无效');
+        return {path:'/api/models?provider='+encodeURIComponent(message.provider),method:'GET'};
       case 'translate':
         if(batches(message.texts).length!==1) throw Error('每批最多 20 段、24000 字符');
         // The page names the language its paragraphs were captured for, and it wins over storage.
@@ -134,5 +150,5 @@
       stop
     };
   }
-  globalThis.LocalLensCore={defaults,serverBase,isManagementUrl,batches,requestFor,translations,captionTranslator,isServiceId};
+  globalThis.LocalLensCore={defaults,ACTIONS,actionMeta,serverBase,isManagementUrl,batches,requestFor,translations,captionTranslator,isServiceId};
 })();

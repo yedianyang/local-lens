@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../extension/core.js';
 const core = globalThis.LocalLensCore;
+test('HTTP actions expose read-only routing metadata', () => {
+  assert.deepEqual(Object.keys(core.ACTIONS).sort(), ['ask', 'config', 'deleteNote', 'models', 'notes', 'saveNote', 'translate']);
+  assert.ok(Object.isFrozen(core.ACTIONS));
+  assert.ok(Object.values(core.ACTIONS).every(Object.isFrozen));
+  assert.deepEqual(core.actionMeta('translate'), {scope: 'content', streamed: true, cancellable: true});
+  assert.deepEqual(core.actionMeta('config'), {scope: 'popup', streamed: false, cancellable: false});
+  assert.equal(core.actionMeta('unknown'), null);
+});
+test('requestFor constructs popup settings requests and validates the provider', () => {
+  assert.deepEqual(core.requestFor({action: 'config'}), {path: '/api/config', method: 'GET'});
+  assert.deepEqual(core.requestFor({action: 'models', provider: 'ollama'}), {path: '/api/models?provider=ollama', method: 'GET'});
+  assert.throws(() => core.requestFor({action: 'models', provider: 'invalid'}), /模型服务无效/);
+});
 test('management exclusion matches only the configured local service port and permits demo pages',()=>{
  for(const url of ['http://127.0.0.1:47821/','http://localhost:47821/connect.html'])assert.equal(core.isManagementUrl(url),true);
  for(const url of ['http://localhost:4321/zh','http://localhost:9001/','http://127.0.0.1:47821/demo.html','https://example.com/','http://[::1]:47821/'])assert.equal(core.isManagementUrl(url),false);
