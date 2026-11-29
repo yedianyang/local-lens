@@ -44,7 +44,7 @@
       }
       return result.data;
     }
-    return {rpc, needsReconnect, sendCancel};
+    return {rpc, needsReconnect};
   }
 
   function createSettings({core, chrome, onChange}) {

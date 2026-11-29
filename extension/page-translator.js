@@ -32,7 +32,6 @@
  */
 (() => {
   if (globalThis.LocalLensPageTranslator) return;
-  const core = globalThis.LocalLensCore;
   const {TRANSLATION, OWN, sourceOf, collectReadableBlocks} = globalThis.LocalLensDomExtract;
 
   const READABLE_DISPLAY = new Set(['block', 'flow-root', 'list-item', 'inline-block', 'table-cell', 'table-caption']);

@@ -57,7 +57,7 @@
       }));
     }
 
-    return { mount, refresh, render };
+    return { mount, refresh, syncPending: render };
   }
 
   admin.createNotesView = createNotesView;

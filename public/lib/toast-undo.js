@@ -100,7 +100,7 @@
     }
 
     return {
-      toast, hideToast, run, scheduleDelete, undoAll,
+      toast, run, scheduleDelete, undoAll,
       isPending: key => pendingDeletes.get(key) != null,
       isHidden: key => pendingDeletes.has(key),
       getEpoch: () => deleteEpoch,

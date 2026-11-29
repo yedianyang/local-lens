@@ -92,5 +92,5 @@
     return{ok:false,...status,error:String(error?.message||error)};
   }
 
-  globalThis.LocalLensBgTransport={RECONNECT_MESSAGE,REQUEST_TIMEOUT,relay,failure};
+  globalThis.LocalLensBgTransport={REQUEST_TIMEOUT,relay,failure};
 })();

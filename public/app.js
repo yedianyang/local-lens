@@ -11,8 +11,7 @@
   const secondaryTabs = Object.keys(views).filter(id => id !== 'connect');
 
   function renderPending() {
-    providersView.syncPending();
-    notesView.render();
+    for (const view of Object.values(views)) view.syncPending?.();
   }
 
   function showConnection(state) {
@@ -50,7 +49,6 @@
   undo.bindPageHide();
   for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => showTab(button));
   $('#connection').addEventListener('click', connect);
-  window.addEventListener('hashchange', providersView.focusAnchor);
   // Sign-in finishes in another tab and the extension saves notes on its own: pick both up when the user comes back.
   window.addEventListener('focus', () => {
     if (!api.hasToken()) return;

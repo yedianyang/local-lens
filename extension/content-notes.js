@@ -111,7 +111,7 @@
     exportButton.onclick = safe(exportJson);
     addEventListener('pagehide', clearPending);
 
-    return {load, render, save, undo, exportJson, clearPending};
+    return {load, save};
   }
 
   globalThis.LocalLensPanelNotes = {create};

@@ -142,48 +142,36 @@
       actions.append(login, logout, unbind);
       card.append(cardHead(id, info, '云端'), status, error, actions);
     }
-    // Unbinding drops every saved sign-in, so the first click only arms the button.
-    let unbindTimer = null;
-    function confirmUnbind(button) {
-      if (!unbindTimer) {
-        button.textContent = '确认解除';
-        unbindTimer = setTimeout(() => disarmUnbind(button), 3000);
-        return;
-      }
-      disarmUnbind(button);
-      run(button, async () => {
-        const result = await request('oauth/unbind', { method: 'POST', body: '{}' });
-        oauthWarning = result.warning || '';
-        await refresh();
-        toast(result.warning || '已解除');
-      });
+    // Destructive actions arm on the first click and execute on a second click within 3 seconds.
+    function createConfirmAction(idleLabel, confirmLabel, action) {
+      let timer = null;
+      const disarm = button => {
+        clearTimeout(timer);
+        timer = null;
+        button.textContent = idleLabel;
+      };
+      return button => {
+        if (!timer) {
+          button.textContent = confirmLabel;
+          timer = setTimeout(() => disarm(button), 3000);
+          return;
+        }
+        disarm(button);
+        run(button, action);
+      };
     }
-    function disarmUnbind(button) {
-      clearTimeout(unbindTimer);
-      unbindTimer = null;
-      button.textContent = '解除绑定';
-    }
-    // Clearing drops every saved translation, so the first click only arms the button.
-    let clearTimer = null;
-    function disarmClear(button) {
-      clearTimeout(clearTimer);
-      clearTimer = null;
-      button.textContent = '清空译文';
-    }
-    function confirmClear(button) {
-      if (!clearTimer) {
-        button.textContent = '确认清空';
-        clearTimer = setTimeout(() => disarmClear(button), 3000);
-        return;
-      }
-      disarmClear(button);
-      run(button, async () => {
-        await request('translations', { method: 'DELETE' });
-        cacheClears++;
-        await refresh();
-        toast('已清空');
-      });
-    }
+    const confirmUnbind = createConfirmAction('解除绑定', '确认解除', async () => {
+      const result = await request('oauth/unbind', { method: 'POST', body: '{}' });
+      oauthWarning = result.warning || '';
+      await refresh();
+      toast(result.warning || '已解除');
+    });
+    const confirmClear = createConfirmAction('清空译文', '确认清空', async () => {
+      await request('translations', { method: 'DELETE' });
+      cacheClears++;
+      await refresh();
+      toast('已清空');
+    });
     function startLogin() {
       // Open the tab inside the click so the popup blocker allows it, then point it at the sign-in page.
       const tab = window.open('', '_blank');
@@ -292,6 +280,7 @@
       return id;
     }
     function mount() {
+      window.addEventListener('hashchange', focusAnchor);
       $('#cache-clear').addEventListener('click', () => confirmClear($('#cache-clear')));
       $('#add-form').addEventListener('submit', event => {
         event.preventDefault();
@@ -312,7 +301,7 @@
       });
     }
 
-    return { mount, refresh, syncPending, focusAnchor };
+    return { mount, refresh, syncPending };
   }
 
   admin.createProvidersView = createProvidersView;

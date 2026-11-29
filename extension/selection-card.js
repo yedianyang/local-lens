@@ -1,7 +1,7 @@
 /* Page selection and its floating translation card. */
 (() => {
   function create({
-    core, tokens, icons, text: TEXT, getHost, getShadow, getTargetLanguage, pageKey, keyOf,
+    core, tokens, icons, text: TEXT, host, shadow, getTargetLanguage, pageKey, keyOf,
     rpc, saveNote, say, safe, onCaptureChange, maxSelection,
   }) {
     // Selected text is captured with the address it came from.
@@ -10,12 +10,12 @@
     let cardHost = null;
     let cardShadow = null;
     let cardState = null;
-    const uiFocused = () => document.activeElement === getHost() || (cardHost !== null && document.activeElement === cardHost);
+    const uiFocused = () => document.activeElement === host || (cardHost !== null && document.activeElement === cardHost);
     function liveSelection() {
       try {
         const selection = getSelection();
         const root = selection?.anchorNode?.getRootNode?.();
-        if (root === getShadow() || (cardShadow && root === cardShadow)) return '';
+        if (root === shadow || (cardShadow && root === cardShadow)) return '';
         return selection?.toString().trim() || '';
       } catch {
         return '';
@@ -193,11 +193,6 @@
       if (cardState && event.target !== cardHost) closeCard();
     }, true);
 
-    // A click on the panel must not clear what the reader selected. Only the text box takes focus.
-    getShadow().addEventListener('mousedown', event => {
-      if (!event.target.closest?.('textarea')) event.preventDefault();
-    });
-
     function reset() {
       closeCard();
       clearCaptured();
@@ -205,7 +200,7 @@
 
     return {
       sync: syncSelection, capture, getCaptured, getContextText: contextText, selectionAnchor,
-      selectedText, clearContext, clearCaptured, translate: translateSelection, close: closeCard, reset,
+      selectedText, clearContext, translate: translateSelection, close: closeCard, reset,
     };
   }
 

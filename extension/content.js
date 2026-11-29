@@ -363,9 +363,13 @@
   });
   const selection = globalThis.LocalLensSelectionCard.create({
     core, tokens: TOKENS, icons: {close: ICON_CLOSE}, text: TEXT,
-    getHost: () => host, getShadow: () => shadow, getTargetLanguage: () => targetLanguage,
+    host, shadow, getTargetLanguage: () => targetLanguage,
     pageKey, keyOf, rpc, saveNote: notes.save, say, safe, onCaptureChange: renderSelectionActions,
     maxSelection: MAX_SELECTION,
+  });
+  // A click on the panel must not clear what the reader selected. Only the text box takes focus.
+  shadow.addEventListener('mousedown', event => {
+    if (!event.target.closest?.('textarea')) event.preventDefault();
   });
   function renderSelectionActions() {
     $('selectionActions').hidden = !selection.getCaptured();

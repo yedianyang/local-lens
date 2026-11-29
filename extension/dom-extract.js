@@ -103,5 +103,5 @@
     return blocks;
   }
 
-  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, BLOCKS, GENERIC, NESTED, SKIP, MAX_TEXT, readText, joinSegments, sentenceLike, sourceOf, collectReadableBlocks};
+  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, SKIP, readText, sourceOf, collectReadableBlocks};
 })();
