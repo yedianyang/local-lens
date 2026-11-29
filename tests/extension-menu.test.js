@@ -18,9 +18,19 @@ test('worker wake-up registers no menus and never removes existing ones',async()
 });
 test('context menus rebuild on install and startup without duplication',async()=>{
  const menus=new Map();const f=fixture(menus);await turn();assert.equal(menus.size,0);
- f.installed();await turn();await turn();assert.equal(menus.size,4);
- f.installed();f.startup();await turn();await turn();assert.equal(menus.size,4);assert.equal(menus.get('local-lens').title,'Local Lens');
- const woken=fixture(menus);await turn();assert.equal(woken.operations.length,0);assert.equal(menus.size,4);
+ f.installed();await turn();await turn();assert.equal(menus.size,5);
+ f.installed();f.startup();await turn();await turn();assert.equal(menus.size,5);assert.equal(menus.get('local-lens').title,'Local Lens');
+ const woken=fixture(menus);await turn();assert.equal(woken.operations.length,0);assert.equal(menus.size,5);
+});
+test('article menu registers 收藏本页 and forwards the save command', async () => {
+ const f=fixture();
+ f.installed();await turn();
+ const item=f.existing.get('local-lens-save-article');
+ assert.equal(item?.title,'收藏本页');
+ assert.equal(item.parentId,'local-lens');
+ f.click({menuItemId:item.id,frameId:0});await turn();
+ assert.equal(f.messages[0].command,'saveArticle');
+ assert.equal(f.messages[0].pageUrl,'https://example.com/page');
 });
 test('selection menu passes exact snapshot to document receiver and reports success',async()=>{
  const f=fixture();await turn();f.click({menuItemId:'local-lens-selection',selectionText:'A selected phrase',frameId:0,editable:false});await turn();await turn();
@@ -35,8 +45,8 @@ test('callback-only Chrome waits for removal and each creation before issuing th
  assert.equal(f.operations.length,1);assert.equal(f.operations[0].method,'removeAll');
  f.operations[0].finish();await turn();assert.equal(f.operations.length,2);assert.equal(f.operations[1].item.id,'local-lens');
  f.operations[1].finish();await turn();assert.equal(f.operations.length,3);assert.equal(f.operations[2].item.parentId,'local-lens');
- for(let index=2;index<5;index++){assert.equal(f.operations.length,index+1);f.operations[index].finish();await turn();}
- assert.equal(f.existing.size,4);
+ for(let index=2;index<6;index++){assert.equal(f.operations.length,index+1);f.operations[index].finish();await turn();}
+ assert.equal(f.existing.size,5);
 });
 test('runtime.lastError on menu removal or creation stops initialization and displays an action error',async()=>{
  for(const failAt of ['removeAll','create']){

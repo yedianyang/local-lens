@@ -75,7 +75,7 @@ chrome.runtime.onMessageExternal?.addListener((message,sender,respond)=>{
 
 // Chrome keeps menus while the worker sleeps. Rebuild serially on install and browser startup only.
 if(chrome.contextMenus){
- const menuCommands={'local-lens-open':'open','local-lens-page':'translatePage','local-lens-selection':'translateSelection'};
+ const menuCommands={'local-lens-open':'open','local-lens-page':'translatePage','local-lens-selection':'translateSelection','local-lens-save-article':'saveArticle'};
  let menuRegistration=Promise.resolve();
  // Runs inside the page. Shows one short line for a few seconds.
  const showTip=({toast})=>{
@@ -111,6 +111,7 @@ if(chrome.contextMenus){
    await menuCall('create',{id:'local-lens-open',parentId:'local-lens',title:'打开翻译浮窗',contexts:['page','selection']});
    await menuCall('create',{id:'local-lens-page',parentId:'local-lens',title:'翻译网页',contexts:['page','selection']});
    await menuCall('create',{id:'local-lens-selection',parentId:'local-lens',title:'翻译选中文字',contexts:['selection']});
+   await menuCall('create',{id:'local-lens-save-article',parentId:'local-lens',title:'收藏本页',contexts:['page','selection']});
   });
   return menuRegistration;
  }

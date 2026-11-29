@@ -43,6 +43,13 @@ test('reader entry injects the shared files in the agreed order',async()=>{
  assert.deepEqual(Array.from(f.executions[1].files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content-notes.js','content.js']);
  assert.deepEqual(Array.from(f.entry.files),['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content-notes.js','content.js']);
 });
+test('article entry dispatches saveArticle to the injected document', async () => {
+ const f=fixture();
+ await f.entry.open(f.chrome,{command:'saveArticle'});
+ assert.equal(f.messages[0].message.command,'saveArticle');
+ assert.equal(f.messages[0].message.pageUrl,'https://example.com/article');
+ assert.equal(f.messages[0].options.documentId,'doc-1');
+});
 test('reader entry blocks management aliases and restricted schemes before injecting',async()=>{
  for(const url of ['http://localhost:47821/','http://127.0.0.1:47821/connect.html','chrome://settings','file:///tmp/a','https://chromewebstore.google.com/detail/example']){
   const f=fixture(url);await assert.rejects(f.entry.open(f.chrome,{command:'open'}));assert.equal(f.executions.length,0);

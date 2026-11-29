@@ -32,6 +32,9 @@
     noQuestion: '没有输入问题',
     noteEmpty: '没有可记下的内容',
     noteSaved: '已记下',
+    articleEmpty: '当前页面没有可收藏的正文',
+    articleSaved: '已收藏',
+    articleUpdated: '已更新收藏',
     noAnswer: '没有可记下的回答',
     noteSource: '来源',
     exported: '已导出',
@@ -55,7 +58,7 @@
     removeContext: '去掉选文',
   };
   // Keys whose text is a confirmation; everything not listed here and not empty reads as an error.
-  const TONE = {pageDone: 'info', noteSaved: 'ok', exported: 'ok'};
+  const TONE = {pageDone: 'info', noteSaved: 'ok', articleSaved: 'ok', articleUpdated: 'ok', exported: 'ok'};
   const UNDO_MS = 5000;
   const explainPrompt = language => `请用${language}直接解释所选词语、短语或段落。若只选中了一个词，请说明常见词义与用法。`;
 
@@ -192,6 +195,7 @@
   <div class="controls">
    <button id="translate" class="switch" aria-pressed="false"><span>翻译网页</span><span class="track" aria-hidden="true"><span class="thumb"></span></span><span class="meter" aria-hidden="true"></span></button>
    <button id="youtube" class="switch secondary" aria-pressed="false" hidden><span>字幕</span><span class="track" aria-hidden="true"><span class="thumb"></span></span></button>
+   <button id="saveArticle" type="button" class="quiet">收藏本页</button>
   </div>
   <div id="selectionActions" class="chips" hidden><button id="selection">翻译</button><button id="explain">解释</button><button id="saveSelection">记下</button></div>
   <nav role="tablist"><button data-tab="ask" aria-selected="false" role="tab" aria-controls="view-ask">问答</button><button data-tab="notes" aria-selected="false" role="tab" aria-controls="view-notes">笔记<span id="noteCount" class="count"></span></button></nav>
@@ -352,6 +356,23 @@
     if (translator.state === 'off') translator.start();
     else translator.stop();
   };
+  const saveArticleButton = $('saveArticle');
+  const saveArticle = safe(async () => {
+    if (saveArticleButton.disabled) return;
+    saveArticleButton.disabled = true;
+    try {
+      const article = globalThis.LocalLensDomExtract.extractArticle();
+      if (!article.content.trim()) {
+        say('articleEmpty');
+        return;
+      }
+      const {created} = await rpc({action: 'saveArticle', article});
+      say(created ? 'articleSaved' : 'articleUpdated');
+    } finally {
+      saveArticleButton.disabled = false;
+    }
+  });
+  saveArticleButton.onclick = saveArticle;
 
   const notes = globalThis.LocalLensPanelNotes.create({
     elements: {
@@ -586,7 +607,7 @@
     try {
       checkNavigation();
       if (typeof message.pageUrl !== 'string' || keyOf(message.pageUrl) !== pageKey()) throw fail('staleReader');
-      if (!['open', 'translatePage', 'translateSelection'].includes(message.command)) throw fail('badCommand');
+      if (!['open', 'translatePage', 'translateSelection', 'saveArticle'].includes(message.command)) throw fail('badCommand');
       let text = '';
       if (message.command === 'translateSelection') {
         text = typeof message.text === 'string' ? message.text.trim() : '';
@@ -599,6 +620,7 @@
         selection.capture(text, {pinned: true});
         void selection.translate(selection.getCaptured());
       }
+      if (message.command === 'saveArticle') void saveArticle();
       respond({ok: true});
     } catch (error) {
       respond({ok: false, error: error.message});

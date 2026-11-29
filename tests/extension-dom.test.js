@@ -142,6 +142,78 @@ test('trusted reader commands translate a captured context-menu selection into t
     f.close();
   }
 });
+test('the article button saves the original page once and reports a later update', async t => {
+  const calls = [];
+  let finish;
+  const f = fixture('<title>Page title</title><p>Original text.<span data-local-lens-translation>Translation.</span></p>', message => {
+    calls.push(message);
+    return new Promise(resolve => { finish = created => resolve({ok: true, data: {article: {id: 'a', ...message.article}, created}}); });
+  });
+  t.after(() => f.close());
+  const button = f.shadow.getElementById('saveArticle');
+  assert.equal(button?.textContent, '收藏本页');
+  button.click();
+  assert.equal(button.disabled, true);
+  const command = {action: 'reader', command: 'saveArticle', pageUrl: f.w.location.href};
+  f.listener(command, {id: 'test-lens'}, () => {});
+  button.click();
+  assert.equal(ofAction(calls, 'saveArticle').length, 1);
+  const {url, title, site, content} = calls[0].article;
+  assert.deepEqual({url, title, site, content}, {
+    url: 'https://example.com/article', title: 'Page title', site: 'example.com', content: 'Original text.',
+  });
+  finish(true);
+  await turn();
+  assert.equal(f.shadow.getElementById('status').textContent, '已收藏');
+  assert.equal(button.disabled, false);
+  button.click();
+  assert.equal(ofAction(calls, 'saveArticle').length, 2);
+  finish(false);
+  await turn();
+  assert.equal(f.shadow.getElementById('status').textContent, '已更新收藏');
+});
+
+test('the article command opens the panel and shows reconnect when saving fails', async t => {
+  const calls = [];
+  const f = fixture('<p>Original text.</p>', async message => {
+    calls.push(message);
+    if (message.action === 'saveArticle') return {ok: false, status: 401, reconnect: true, error: '连接已失效，请重新连接。'};
+    return {ok: true};
+  });
+  t.after(() => f.close());
+  f.shadow.getElementById('fold').click();
+  f.shadow.getElementById('close').click();
+  const replies = [];
+  f.listener({action: 'reader', command: 'saveArticle', pageUrl: f.w.location.href}, {id: 'test-lens'}, reply => replies.push(reply));
+  await turn();
+  assert.equal(replies[0].ok, true);
+  assert.equal(f.w.document.getElementById('local-lens').style.display, 'block');
+  assert.equal(f.shadow.getElementById('fold').getAttribute('aria-expanded'), 'true');
+  assert.equal(f.shadow.getElementById('status').textContent, '连接已失效，请重新连接。');
+  const reconnect = f.shadow.getElementById('reconnect');
+  assert.equal(reconnect.hidden, false);
+  assert.equal(f.shadow.getElementById('saveArticle').disabled, false);
+  reconnect.click();
+  await turn();
+  assert.deepEqual(calls.map(message => message.action), ['saveArticle', 'reconnect']);
+});
+
+test('the article button reports an empty page without sending a save request', async t => {
+  const calls = [];
+  const f = fixture('<header>Site header</header><p data-local-lens-translation>Translation only</p>', async message => {
+    calls.push(message);
+    return {ok: true};
+  });
+  t.after(() => f.close());
+  const button = f.shadow.getElementById('saveArticle');
+  assert.ok(button);
+  button.click();
+  await turn();
+  assert.equal(f.shadow.getElementById('status').textContent, '当前页面没有可收藏的正文');
+  assert.equal(ofAction(calls, 'saveArticle').length, 0);
+  assert.equal(button.disabled, false);
+});
+
 test('duplicate text is requested once and every matching element gets the translation',async()=>{
  const requests=[];
  const f=fixture(Array.from({length:21},(_,i)=>`<p id="p${i}">Repeated text</p>`).join(''),async m=>{requests.push(m.texts.slice());return{ok:true,data:{translations:m.texts.map(t=>'译 '+t)}};});
