@@ -121,11 +121,15 @@
     // Keep inline text on either side of nested blocks in its original order.
     const blocks = [];
     let inline = [];
+    let hasInlineContent = false;
     function flush() {
       if (!inline.length) return;
-      const {text} = readText(el, {skip, children: inline});
-      if (text.trim()) blocks.push(text);
+      if (hasInlineContent) {
+        const {text} = readText(el, {skip, children: inline});
+        if (text.trim()) blocks.push(text);
+      }
       inline = [];
+      hasInlineContent = false;
     }
     for (const child of el.childNodes) {
       if (child.nodeType === Node.ELEMENT_NODE && child.matches(ARTICLE_BLOCKS)) {
@@ -134,6 +138,9 @@
         if (text) blocks.push(text);
       } else {
         inline.push(child);
+        if (!hasInlineContent && (child.nodeType === Node.ELEMENT_NODE || (child.nodeType === Node.TEXT_NODE && /\S/.test(child.nodeValue)))) {
+          hasInlineContent = true;
+        }
       }
     }
     flush();
@@ -149,8 +156,11 @@
     const {href: url, hostname: site} = doc.location;
     const title = doc.title.trim() || site;
     // An article inside main usually leaves out the surrounding navigation and related links.
+    const seen = new Set();
     for (const selector of ['main article,[role="main"] article', 'article', 'main,[role="main"]']) {
       for (const el of doc.querySelectorAll(selector)) {
+        if (seen.has(el)) continue;
+        seen.add(el);
         if (el.closest(ARTICLE_SKIP + ',[hidden]') || !el.getClientRects().length) continue;
         const content = articleText(el, ARTICLE_SKIP);
         if (content.length >= MIN_ARTICLE_TEXT) return {url, title, site, content: content.slice(0, maxContent)};

@@ -36,7 +36,8 @@
         if (note.selection) article.append(node('blockquote', note.selection));
         const meta = node('div', '', 'note-meta');
         meta.append(node('span', new Date(note.createdAt).toLocaleString('zh-CN')));
-        try { const url = new URL(note.url); if (['https:', 'http:'].includes(url.protocol)) { const link = node('a', note.title || url.hostname); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; meta.append(link); } } catch {}
+        const link = dom.externalLink(note.url, note.title);
+        if (link) meta.append(link);
         const remove = node('button', '删除', 'text-button');
         remove.addEventListener('click', () => scheduleDelete(`note:${note.id}`, () => deleteNote(note.id)));
         meta.append(remove); article.append(meta); list.append(article);

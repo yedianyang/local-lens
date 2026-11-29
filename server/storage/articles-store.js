@@ -120,16 +120,17 @@ export function createArticlesStore(dataDir) {
       const pattern = likePattern(term);
       params.push(pattern, pattern);
     }
+    let orderParams = [];
     if (short.length && !long.length) {
       select = SUMMARY_COLUMNS + ', a.content';
       const titleMatches = short.map(() => "(a.title LIKE ? ESCAPE '\\')").join(' + ');
       order = titleMatches + ' DESC, ' + order;
+      orderParams = short.map(likePattern);
     }
 
     const where = filters.length ? ' WHERE ' + filters.join(' AND ') : '';
     const allCount = count();
     const total = filters.length ? db.prepare('SELECT count(*) AS count' + from + where).get(...params).count : allCount;
-    const orderParams = short.length && !long.length ? short.map(likePattern) : [];
     const rows = db.prepare('SELECT ' + select + from + where + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?')
       .all(...params, ...orderParams, limit, offset);
     const articles = rows.map(({ content, ...summary }) =>

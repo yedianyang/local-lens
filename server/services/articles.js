@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ServiceError } from '../errors.js';
-import { keys, string, validate } from '../validation.js';
+import { httpUrl, keys, string, validate } from '../validation.js';
 
 const ARTICLE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -18,9 +18,7 @@ export function createArticlesService({ articlesStore, askService }) {
     keys(body, ['url', 'title', 'site', 'content']);
     validate(string(body.url, 4000) && string(body.content, 500000) &&
       string(body.title ?? '', 1000, true) && string(body.site ?? '', 1000, true));
-    let url;
-    try { url = new URL(body.url); } catch { validate(false); }
-    validate(['http:', 'https:'].includes(url.protocol));
+    const url = httpUrl(body.url);
     url.hash = '';
     return articlesStore.upsert({
       id: randomUUID(),

@@ -14,6 +14,20 @@
     return button;
   }
 
+  function externalLink(rawUrl, label) {
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+      const link = node('a', label || url.hostname);
+      link.href = url.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      return link;
+    } catch {
+      return null;
+    }
+  }
+
   function downloadJson(filename, data) {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -25,5 +39,5 @@
   }
 
   const admin = globalThis.LocalLensAdmin ??= {};
-  admin.dom = { $, node, field, submitButton, downloadJson };
+  admin.dom = { $, node, field, submitButton, externalLink, downloadJson };
 })();

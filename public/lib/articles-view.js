@@ -111,7 +111,7 @@
       }));
     }
 
-    async function refresh(append = false) {
+    async function load(append = false) {
       clearTimeout(searchTimer);
       const seq = ++searchSeq;
       const q = $('#articles-search').value.trim();
@@ -179,16 +179,8 @@
       if (seq !== readerSeq || pending.has(id)) return;
       const actions = node('div', '', 'article-reader-actions');
       actions.append(button('返回', showLibrary));
-      try {
-        const url = new URL(article.url);
-        if (url.protocol === 'http:' || url.protocol === 'https:') {
-          const link = node('a', '原网页');
-          link.href = url.href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          actions.append(link);
-        }
-      } catch {}
+      const link = dom.externalLink(article.url, '原网页');
+      if (link) actions.append(link);
       const remove = removeButton(id);
       remove.addEventListener('click', showLibrary);
       actions.append(remove);
@@ -227,7 +219,7 @@
 
       let preferred;
       let modelSeq = 0;
-      let controller;
+      const openSeq = readerSeq;
       try { preferred = JSON.parse(localStorage.getItem(modelKey)); } catch {}
       function remember() {
         try { localStorage.setItem(modelKey, JSON.stringify({ provider: provider.value, model: model.value.trim() })); } catch {}
@@ -238,7 +230,7 @@
         models.replaceChildren();
         try {
           const { models: entries } = await request(`models?${new URLSearchParams({ provider: provider.value })}`);
-          if (seq !== modelSeq) return;
+          if (seq !== modelSeq || openSeq !== readerSeq) return;
           models.replaceChildren(...entries.map(entry => new Option(entry.name, entry.id)));
           if (!model.value && entries.length) model.value = entries[0].id;
         } catch {
@@ -246,6 +238,7 @@
         }
       }
       request('config').then(({ providers }) => {
+        if (openSeq !== readerSeq) return;
         const choices = Object.entries(providers).filter(([, info]) => info.configured);
         provider.replaceChildren(...choices.map(([value, info]) => new Option(info.name, value)));
         if (!choices.length) {
@@ -258,7 +251,7 @@
         }
         submit.disabled = false;
         loadModels();
-      }).catch(error => { status.textContent = error.message; });
+      }).catch(error => { if (openSeq === readerSeq) status.textContent = error.message; });
 
       provider.addEventListener('change', () => {
         model.value = '';
@@ -268,7 +261,6 @@
       model.addEventListener('change', remember);
 
       function finish() {
-        controller = null;
         stopAsking = null;
         submit.textContent = '提问';
         provider.disabled = model.disabled = false;
@@ -276,19 +268,19 @@
       question.addEventListener('keydown', event => {
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) {
           event.preventDefault();
-          if (!controller && !submit.disabled) form.requestSubmit();
+          if (!stopAsking && !submit.disabled) form.requestSubmit();
         }
       });
       submit.addEventListener('click', event => {
-        if (!controller) return;
+        if (!stopAsking) return;
         event.preventDefault();
         stopAsking();
       });
       form.addEventListener('submit', async event => {
         event.preventDefault();
-        if (controller || submit.disabled || !model.value.trim() || !question.value.trim()) return;
+        if (stopAsking || submit.disabled || !model.value.trim() || !question.value.trim()) return;
         remember();
-        controller = new AbortController();
+        const controller = new AbortController();
         const { signal } = controller;
         stopAsking = () => {
           controller.abort();
@@ -325,7 +317,7 @@
         searchSeq++;
         clearTimeout(searchTimer);
         more.hidden = true;
-        searchTimer = setTimeout(() => refresh().catch(error => toast(error.message)), 200);
+        searchTimer = setTimeout(() => load().catch(error => toast(error.message)), 200);
       }
       search.addEventListener('input', queueSearch);
       search.addEventListener('keydown', event => {
@@ -334,10 +326,10 @@
         search.value = '';
         queueSearch();
       });
-      more.addEventListener('click', () => run(more, () => refresh(true)));
+      more.addEventListener('click', () => run(more, () => load(true)));
     }
 
-    return { mount, refresh, syncPending, onLeave };
+    return { mount, refresh: () => load(false), syncPending, onLeave };
   }
 
   admin.createArticlesView = createArticlesView;
