@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 import '../extension/core.js';
 const core = globalThis.LocalLensCore;
 test('HTTP actions expose read-only routing metadata', () => {
-  assert.deepEqual(Object.keys(core.ACTIONS).sort(), ['ask', 'config', 'deleteNote', 'models', 'notes', 'saveNote', 'translate']);
+  assert.deepEqual(Object.keys(core.ACTIONS).sort(), ['ask', 'config', 'deleteNote', 'models', 'notes', 'saveArticle', 'saveNote', 'translate']);
   assert.ok(Object.isFrozen(core.ACTIONS));
   assert.ok(Object.values(core.ACTIONS).every(Object.isFrozen));
   assert.deepEqual(core.actionMeta('translate'), {scope: 'content', streamed: true, cancellable: true});
   assert.deepEqual(core.actionMeta('config'), {scope: 'popup', streamed: false, cancellable: false});
+  assert.deepEqual(core.actionMeta('saveArticle'), {scope: 'content', streamed: false, cancellable: false});
   assert.equal(core.actionMeta('unknown'), null);
+});
+test('requestFor posts article fields to the article API and rejects invalid content', () => {
+  const article = {url: 'https://example.com/article', title: 'Page title', site: 'example.com', content: '# Heading\n\n正文'};
+  assert.deepEqual(core.requestFor({action: 'saveArticle', article: {...article, extra: 'ignored'}}),
+    {path: '/api/articles', method: 'POST', body: article});
+  assert.throws(() => core.requestFor({action: 'saveArticle', article: {...article, content: ' '}}), /正文/);
+  assert.throws(() => core.requestFor({action: 'saveArticle', article: {...article, content: 'x'.repeat(500001)}}), /正文/);
 });
 test('requestFor constructs popup settings requests and validates the provider', () => {
   assert.deepEqual(core.requestFor({action: 'config'}), {path: '/api/config', method: 'GET'});

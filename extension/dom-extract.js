@@ -10,9 +10,12 @@
   const GENERIC = new Set(['div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'td', 'th', 'dd']);
   // A source block holds inline content only. Any of these inside means a smaller block owns the text.
   const NESTED = BLOCKS + ',ul,ol,dl,table,pre,figure,form,fieldset,hr,nav,menu,address,details,hgroup,iframe,video,audio,canvas,input,textarea,select,button,[contenteditable]:not([contenteditable="false"])';
-  const SKIP = 'pre,code,kbd,samp,nav,menu,button,select,textarea,input,option,svg,script,style,noscript,template,'
+  const ARTICLE_SKIP = 'nav,menu,button,select,textarea,input,option,svg,script,style,noscript,template,'
     + '[role="navigation"],[role="menu"],[role="menubar"],[role="menuitem"],[role="button"],[role="toolbar"],[role="tablist"],[role="tab"],[role="listbox"],[role="option"],'
     + '[contenteditable]:not([contenteditable="false"]),[translate="no"],.notranslate,[aria-hidden="true"],' + OWN;
+  const SKIP = 'pre,code,kbd,samp,' + ARTICLE_SKIP;
+  const ARTICLE_BLOCKS = BLOCKS + ',address,details,figure,ul,ol,dl,table,thead,tbody,tfoot,tr,hr,pre';
+  const MIN_ARTICLE_TEXT = 80;
   const IGNORED_TAGS = new Set(['script', 'style', 'noscript', 'template', 'svg', 'canvas', 'iframe', 'textarea', 'select', 'input', 'button']);
   const CODE_TAGS = new Set(['code', 'kbd', 'samp', 'var']);
   const MAX_TEXT = 24000;
@@ -24,11 +27,11 @@
   // Source text of a block: <br> becomes a line break, hidden and non-text content is left out.
   // prose is the same text without code, so a block made only of code is not reading text.
   // Text is collected as segments with a keep flag, so no marker character can clash with the page.
-  function readText(root) {
+  function readText(root, {skip = OWN, children = root.childNodes} = {}) {
     const segments = [];
     let prose = '';
-    const visit = (node, visible, inCode, keep, inTag) => {
-      for (const child of node.childNodes) {
+    const visit = (nodes, visible, inCode, keep, inTag) => {
+      for (const child of nodes) {
         if (child.nodeType === Node.TEXT_NODE) {
           if (!visible) continue;
           const value = keep ? child.nodeValue : child.nodeValue.replace(/\s+/g, ' ');
@@ -38,7 +41,7 @@
         }
         if (child.nodeType !== Node.ELEMENT_NODE) continue;
         const name = child.localName;
-        if (IGNORED_TAGS.has(name) || child.hidden || child.matches(OWN)) continue;
+        if (IGNORED_TAGS.has(name) || child.hidden || child.matches(skip)) continue;
         const style = getComputedStyle(child);
         if (style.display === 'none') continue;
         const shown = !['hidden', 'collapse'].includes(style.visibility);
@@ -47,12 +50,12 @@
           continue;
         }
         const tag = inTag || SPACED_TAGS.has(name);
-        visit(child, shown, inCode || CODE_TAGS.has(name), tag || keepsSpaces(name, style), tag);
+        visit(child.childNodes, shown, inCode || CODE_TAGS.has(name), tag || keepsSpaces(name, style), tag);
       }
     };
     const rootStyle = getComputedStyle(root);
     if (root.hidden || rootStyle.display === 'none') return {text: '', prose: ''};
-    visit(root, !['hidden', 'collapse'].includes(rootStyle.visibility), false, keepsSpaces(root.localName, rootStyle), SPACED_TAGS.has(root.localName));
+    visit(children, !['hidden', 'collapse'].includes(rootStyle.visibility), false, keepsSpaces(root.localName, rootStyle), SPACED_TAGS.has(root.localName));
     return {text: joinSegments(segments), prose: prose.trim()};
   }
 
@@ -103,5 +106,55 @@
     return blocks;
   }
 
-  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, SKIP, readText, sourceOf, collectReadableBlocks};
+  function articleText(el, skip) {
+    if (el.hidden || el.matches(skip) || getComputedStyle(el).display === 'none') return '';
+    const name = el.localName;
+    if (name === 'pre') {
+      const {text} = readText(el, {skip});
+      return text.trim() ? '```\n' + text + (text.endsWith('\n') ? '' : '\n') + '```' : '';
+    }
+
+    // Keep inline text on either side of nested blocks in its original order.
+    const blocks = [];
+    let inline = [];
+    function flush() {
+      if (!inline.length) return;
+      const {text} = readText(el, {skip, children: inline});
+      if (text.trim()) blocks.push(text);
+      inline = [];
+    }
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.ELEMENT_NODE && child.matches(ARTICLE_BLOCKS)) {
+        flush();
+        const text = articleText(child, skip);
+        if (text) blocks.push(text);
+      } else {
+        inline.push(child);
+      }
+    }
+    flush();
+    const text = blocks.join('\n\n');
+    if (!text) return '';
+    if (/^h[1-6]$/.test(name)) return '#'.repeat(Number(name[1])) + ' ' + text;
+    if (name === 'blockquote') return text.split('\n').map(line => line ? '> ' + line : '>').join('\n');
+    if (name === 'li') return '- ' + text;
+    return text;
+  }
+
+  function extractArticle(doc = document, {maxContent = 500000} = {}) {
+    const {href: url, hostname: site} = doc.location;
+    const title = doc.title.trim() || site;
+    // An article inside main usually leaves out the surrounding navigation and related links.
+    for (const selector of ['article', 'main,[role="main"]']) {
+      for (const el of doc.querySelectorAll(selector)) {
+        if (el.closest(ARTICLE_SKIP + ',[hidden]') || !el.getClientRects().length) continue;
+        const content = articleText(el, ARTICLE_SKIP);
+        if (content.length >= MIN_ARTICLE_TEXT) return {url, title, site, content: content.slice(0, maxContent)};
+      }
+    }
+    const content = doc.body ? articleText(doc.body, ARTICLE_SKIP + ',aside,footer,header') : '';
+    return {url, title, site, content: content.slice(0, maxContent)};
+  }
+
+  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, SKIP, readText, sourceOf, collectReadableBlocks, extractArticle};
 })();

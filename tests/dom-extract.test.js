@@ -5,9 +5,9 @@ import {JSDOM} from 'jsdom';
 
 const script = new URL('../extension/dom-extract.js', import.meta.url);
 
-function fixture(t, html) {
+function fixture(t, html, url = 'https://example.com/article') {
   const source = readFileSync(script, 'utf8');
-  const w = new JSDOM(html, {runScripts: 'outside-only', pretendToBeVisual: true}).window;
+  const w = new JSDOM(html, {url, runScripts: 'outside-only', pretendToBeVisual: true}).window;
   t.after(() => w.close());
   w.HTMLElement.prototype.getClientRects = () => [{}];
   w.eval(source);
@@ -42,4 +42,61 @@ test('sourceOf uses the translation limit by default and collection can opt into
   assert.equal(extract.sourceOf(el), null);
   assert.equal(extract.sourceOf(el, {maxText: Infinity}), text);
   assert.deepEqual(Array.from(extract.collectReadableBlocks(document, {maxText: Infinity}), entry => entry.text), [text]);
+});
+
+test('extractArticle prefers the article inside main and preserves Markdown and original code', t => {
+  const paragraph = 'This paragraph explains how the example works and gives readers enough context to try it themselves.';
+  const {document, extract} = fixture(t, `
+    <title>Page title</title>
+    <main>
+      <p>This introduction belongs to the surrounding page and should stay out of the saved article.</p>
+      <article>
+        <h1>Article title</h1><h3>Example</h3>
+        <p>${paragraph}<span data-local-lens-translation>Translation</span></p>
+        <blockquote><p>First line<br>Second line</p></blockquote>
+        <ul><li><p>One item</p></li></ul>
+        <pre><code>  const x = 1;\n  const y = 2;</code></pre>
+        <div id="local-lens"><p>Panel text</p></div>
+        <div id="local-lens-card"><p>Selection card text</p></div>
+        <div data-local-lens-captions><p>Caption text</p></div>
+      </article>
+    </main>
+  `);
+  const {url, title, site, content} = extract.extractArticle(document);
+  assert.deepEqual({url, title, site, content}, {
+    url: 'https://example.com/article',
+    title: 'Page title',
+    site: 'example.com',
+    content: ['# Article title', '### Example', paragraph, '> First line\n> Second line', '- One item',
+      '```\n  const x = 1;\n  const y = 2;\n```'].join('\n\n'),
+  });
+});
+
+test('extractArticle picks visible main content over a hidden article and page chrome', t => {
+  const paragraph = 'This page describes the complete example, including the steps readers follow when they open the original link.';
+  const {document, extract} = fixture(t, `
+    <article hidden><p>${'Hidden content. '.repeat(20)}</p></article>
+    <header><p>Page header</p></header>
+    <div role="main"><header><h2>Article heading</h2></header><p>${paragraph}</p></div>
+  `);
+  assert.equal(extract.extractArticle(document).content, '## Article heading\n\n' + paragraph);
+});
+
+test('extractArticle falls back to body when main is too short and excludes page chrome', t => {
+  const {document, extract} = fixture(t, `
+    <header>Page header</header>
+    <main><h1>Title</h1></main>
+    <div>Before the paragraph.<p>Use <code>a  b</code> and <kbd>Enter</kbd>.</p>After the paragraph.</div>
+    <aside>Related articles</aside>
+    <footer>Page footer</footer>
+  `);
+  assert.equal(extract.extractArticle(document).content,
+    '# Title\n\nBefore the paragraph.\n\nUse a  b and Enter.\n\nAfter the paragraph.');
+});
+
+test('extractArticle preserves long paragraphs and bounds the saved content', t => {
+  const paragraph = '正文'.repeat(12001);
+  const {document, extract} = fixture(t, `<p>${paragraph}</p>`);
+  assert.equal(extract.extractArticle(document).content, paragraph);
+  assert.equal(extract.extractArticle(document, {maxContent: 500}).content, paragraph.slice(0, 500));
 });

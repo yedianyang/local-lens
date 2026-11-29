@@ -7,6 +7,7 @@
     translate: Object.freeze({scope: 'content', streamed: true, cancellable: true}),
     ask: Object.freeze({scope: 'content', streamed: true, cancellable: true}),
     notes: Object.freeze({scope: 'content', streamed: false, cancellable: false}),
+    saveArticle: Object.freeze({scope: 'content', streamed: false, cancellable: false}),
     saveNote: Object.freeze({scope: 'content', streamed: false, cancellable: false}),
     deleteNote: Object.freeze({scope: 'content', streamed: false, cancellable: false})
   });
@@ -56,6 +57,11 @@
         if(typeof message.question!=='string'||!message.question.trim()||message.question.length>4000) throw Error('请输入不超过 4000 字的问题');
         return {path:'/api/ask',method:'POST',body:{question:message.question,context:String(message.context||'').slice(0,24000),provider:settings.provider,model:settings.model}};
       case 'notes': return {path:'/api/notes',method:'GET'};
+      case 'saveArticle': {
+        const article=message.article;
+        if(typeof article?.content!=='string'||!article.content.trim()||article.content.length>500000) throw Error('正文需为 1 至 500000 字符');
+        return {path:'/api/articles',method:'POST',body:{url:article.url,title:String(article.title||'').slice(0,1000),site:String(article.site||'').slice(0,1000),content:article.content}};
+      }
       case 'saveNote': {
         const note=message.note;
         if(!note || typeof note.text!=='string'||!note.text.trim()||note.text.length>48000) throw Error('笔记为空或过长');
