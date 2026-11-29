@@ -2,9 +2,10 @@
 // Changes are written to disk at most once per flush window (2 seconds by default).
 // server/listen.js flushes on Ctrl+C, quit and closed terminal (SIGINT, SIGTERM, SIGHUP). A crash can still
 // lose the last window; they are only a cache.
-import { readFileSync, writeFileSync, renameSync, chmodSync, unlinkSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { writeJsonAtomic } from './storage/fs-atomic.js';
 
 const FILE = 'translations.json';
 export const MAX_ENTRIES = 20000;
@@ -45,23 +46,11 @@ export function createTranslationCache(dataDir, { maxEntries = MAX_ENTRIES, flus
     for (const [key, value] of valid) entries.set(key, { text: value.text, lastUsed: value.lastUsed });
   }
 
-  function write() {
-    const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
-    try {
-      writeFileSync(temporary, JSON.stringify(Object.fromEntries(entries)), { mode: 0o600, flag: 'wx' });
-      chmodSync(temporary, 0o600);
-      renameSync(temporary, path);
-    } catch (error) {
-      try { unlinkSync(temporary); } catch {}
-      throw error;
-    }
-  }
-
   function flush() {
     clearTimeout(timer);
     timer = null;
     if (!dirty) return;
-    write();
+    writeJsonAtomic(path, Object.fromEntries(entries));
     dirty = false;
     api.writes++;
   }
