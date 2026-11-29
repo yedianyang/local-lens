@@ -11,7 +11,7 @@ export function securityMiddleware() {
     const isLocal = localOrigin(origin, req.headers.host);
     const isExtension = /^chrome-extension:\/\/[a-p]{32}$/.test(origin || '');
     if (origin && !isLocal && !isExtension) return res.status(403).json({ error: '不允许的来源。' });
-    if (origin && (isLocal || isExtension)) {
+    if (origin) {
       res.set('Access-Control-Allow-Origin', origin).vary('Origin');
       res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');

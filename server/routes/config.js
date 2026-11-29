@@ -1,5 +1,5 @@
 import express from 'express';
-import { keys } from '../http/respond.js';
+import { keys } from '../validation.js';
 
 export function createConfigRouter({ configService }) {
   const router = express.Router();

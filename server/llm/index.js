@@ -36,4 +36,5 @@ export function getAdapter(id, { config, oauth, fetchImpl, timeoutMs, catalogTim
   throw new ServiceError(409, '服务不存在，请在管理界面添加。');
 }
 
+export { DEFAULT_BASE_URL as DEFAULT_OLLAMA_BASE_URL } from './ollama.js';
 export { isLocalUrl, normalizeBaseUrl } from './openai-compatible.js';

@@ -1,6 +1,6 @@
 import { ServiceError } from '../errors.js';
 import { isObject, keys, string, validate } from '../validation.js';
-import { providerEntries, customIds, isProviderId, isCustomId, MAX_CUSTOM, isLocalUrl, normalizeBaseUrl } from '../llm/index.js';
+import { providerEntries, customIds, isProviderId, isCustomId, MAX_CUSTOM, DEFAULT_OLLAMA_BASE_URL, isLocalUrl, normalizeBaseUrl } from '../llm/index.js';
 
 // Reads an API key: trimmed, ASCII only. An empty result means the key is cleared.
 function apiKeyInput(value) {
@@ -13,14 +13,14 @@ function apiKeyInput(value) {
 export function createConfigService({ store, oauth, gateway, translations }) {
   async function getView() {
     // Read the config once: the address, the probe and the cards all describe the same state.
-    const config = { ...store.config, providers: store.config.providers };
+    const config = { ...store.config };
     const [oauthStatus, probe] = await Promise.all([
       oauth.status(),
       gateway.adapterFor('ollama', config).probe()
     ]);
     const stored = id => config.providers[id] || {};
     const view = ({ id, kind, name, preset }) => {
-      if (id === 'ollama') return { kind, name, configured: true, baseUrl: stored(id).baseUrl || 'http://127.0.0.1:11434', ...probe };
+      if (id === 'ollama') return { kind, name, configured: true, baseUrl: stored(id).baseUrl || DEFAULT_OLLAMA_BASE_URL, ...probe };
       if (id === 'chatgpt') return { kind, name, configured: Boolean(oauthStatus?.connected) };
       if (preset) return { kind, name, preset, configured: Boolean(stored(id).apiKey) };
       const { baseUrl, apiKey } = stored(id);
@@ -40,7 +40,7 @@ export function createConfigService({ store, oauth, gateway, translations }) {
       keys(settings, ['baseUrl']);
       validate(string(settings.baseUrl, 200));
       let url; try { url = new URL(settings.baseUrl); } catch { validate(false); }
-      validate(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/');
+      validate(isLocalUrl(url) && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/');
       return { baseUrl: url.origin };
     }
     if (!isCustomId(id)) {

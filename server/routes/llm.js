@@ -1,5 +1,5 @@
 import express from 'express';
-import { keys } from '../http/respond.js';
+import { keys } from '../validation.js';
 
 export function createLlmRouter({ gateway, translateService, askService, respond }) {
   const router = express.Router();
