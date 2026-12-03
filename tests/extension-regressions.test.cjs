@@ -118,16 +118,22 @@ test('E2b: the model response from the old address never gets saved', async () =
   try {
     popup(w);
     await turn();
+    // The catalog is read once the settings open (JSDOM fires the toggle event itself).
+    w.document.querySelector('#settings-drawer').open = true;
+    await turn();
     assert.deepEqual(calls, ['config','models']);
+    // While the catalog is read the address cannot change, so the answer belongs to the stored address.
     const input = fields(w, 'serverUrl');
+    assert.equal(input.disabled, true);
     input.value = 'http://localhost:49999';
     input.dispatchEvent(new w.Event('change'));
     await turn();
+    assert.equal(stored.serverToken,'paired');
+    assert.equal(input.value,'http://127.0.0.1:47821');
     oldCatalog.resolve({ok:true,data:{models:[{id:'old-server-model',name:'Old'}]}});
-    await turn();
-    assert.equal(stored.serverToken,'');
-    assert.equal(stored.model,'qwen3:4b');
-    assert.equal(w.document.querySelector('#models').children.length,0);
+    await turn();await turn();
+    assert.equal(stored.model,'old-server-model');
+    assert.equal(input.disabled, false);
   } finally {w.close();}
 });
 

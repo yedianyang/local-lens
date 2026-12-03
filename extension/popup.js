@@ -1,28 +1,57 @@
 const form = document.querySelector('form'), status = document.querySelector('#status');
 const connection = document.querySelector('#connection-status'), providerStatus = document.querySelector('#provider-status');
 const mainAction = document.querySelector('#open-reader'), providerAction = document.querySelector('#provider-action');
+const refreshButton = document.querySelector('#refresh-models'), drawer = document.querySelector('#settings-drawer');
 const providerSelect = form.elements.provider;
 const SERVICE_TIMEOUT = 5000;
+const NO_MODELS = '未读取到模型。刷新或手动填写。';
 const providerModels = { ollama: 'qwen3:4b', deepseek: 'deepseek-chat', openai: 'gpt-4.1-mini', chatgpt: '' };
 const builtinNames = { ollama: 'Ollama', chatgpt: 'ChatGPT', deepseek: 'DeepSeek', openai: 'OpenAI' };
 const cloudProviders = new Set(['chatgpt', 'openai', 'deepseek']);
-let serviceConfig = null, modelSequence = 0, connectionSequence = 0, modelPicked = false;
+// Menu values are what storage and the reader use. English keeps its old stored value.
+const languages = [['简体中文', '简体中文'], ['繁体中文', '繁体中文'], ['English', '英语'], ['日语', '日语'], ['韩语', '韩语'], ['法语', '法语'], ['西班牙语', '西班牙语'], ['德语', '德语']];
+const languageSelect = form.elements.targetLanguage, customLanguage = form.elements.customLanguage;
+let serviceConfig = null, connectionSequence = 0, modelPicked = false;
+// The service address whose catalog listed the model in the field, or '' when no catalog confirmed it.
+let modelBase = '';
+// True while the main action shows its progress text.
+let opening = false;
 // The service refused the credential, or the service does not answer.
 let rejected = false, offline = false;
-// The model last saved for each provider: { [provider]: { model, picked } }.
+// The model last saved for each provider: { [provider]: { model, picked, catalogBase? } }.
 let savedModels = {};
-// What chrome.storage.local holds right now. Every form change is compared against it and written.
+// What chrome.storage.local holds. It changes only after storage accepted a write.
 const saved = {
   serverUrl: LocalLensCore.defaults.serverUrl, serverToken: '', provider: LocalLensCore.defaults.provider,
   model: LocalLensCore.defaults.model, modelPicked: false, targetLanguage: LocalLensCore.defaults.targetLanguage
 };
-// Writes go out in order, so the main action can wait for the last one.
-let writes = Promise.resolve();
 // Nothing is written before storage has been read, or the defaults would replace the saved settings.
 let loaded = false;
-const settingFields = ['provider', 'model', 'targetLanguage', 'serverUrl'];
-const setFieldsDisabled = disabled => { for (const name of settingFields) form.elements[name].disabled = disabled; };
-setFieldsDisabled(true);
+// The popup does one thing at a time. While a save or a catalog read runs, every control that could
+// start another one is disabled, because interleaved writes and catalog reads mismatch the settings.
+// Reading the service configuration does not lock anything.
+let busy = false;
+const settingFields = ['provider', 'model', 'targetLanguage', 'customLanguage', 'serverUrl'];
+function setLocked(locked) {
+  for (const name of settingFields) form.elements[name].disabled = locked;
+  refreshButton.disabled = locked;
+  mainAction.disabled = locked;
+}
+setLocked(true);
+mainAction.disabled = false;
+
+// Runs one task with the controls locked. Resolves to undefined without running when another task runs.
+async function exclusive(task) {
+  if (busy || !loaded) return undefined;
+  busy = true;
+  setLocked(true);
+  try {
+    return await task();
+  } finally {
+    busy = false;
+    setLocked(false);
+  }
+}
 
 function setStatus(message, tone = 'info') {
   status.textContent = message || '';
@@ -37,24 +66,25 @@ function setConnection(state, message = '') {
 
 const isCloud = provider => cloudProviders.has(provider) || serviceConfig?.providers?.[provider]?.kind === 'openai-compatible';
 
-function renderActiveMeta() {
-  const provider = providerSelect.value;
-  const providerEl = document.querySelector('#active-provider');
-  const cloudEl = document.querySelector('#active-cloud');
-  const modelEl = document.querySelector('#active-model');
-  const langEl = document.querySelector('#active-lang');
-  if (providerEl) providerEl.textContent = serviceConfig?.providers?.[provider]?.name || builtinNames[provider] || provider;
-  if (cloudEl) cloudEl.hidden = !isCloud(provider);
-  if (modelEl) modelEl.textContent = form.elements.model.value.trim();
-  if (langEl) langEl.textContent = form.elements.targetLanguage.value.trim();
+// The menu lists the common languages, plus the stored one when it is not among them.
+function renderLanguages(selected = languageSelect.value) {
+  const entries = languages.some(([value]) => value === selected) || !selected ? languages : [...languages, [selected, selected]];
+  languageSelect.replaceChildren(...entries.map(([value, label]) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+  languageSelect.value = selected;
 }
+renderLanguages(LocalLensCore.defaults.targetLanguage);
 
-// The list shows the services the connected server knows, custom ones included.
-// Before the first answer it shows the four built-in services. A stored service missing from the list still shows.
+// Before the first answer the list shows the four built-in services. After it, the configured services
+// the server knows, custom ones included. The selected service always stays, configured or not.
 function renderProviders(selected = providerSelect.value) {
   const listed = Object.entries(serviceConfig?.providers || {});
   const entries = listed.length
-    ? listed.map(([id, item]) => [id, item?.name || builtinNames[id] || id])
+    ? listed.filter(([id]) => id === selected || !providerNeed(id)).map(([id, item]) => [id, item?.name || builtinNames[id] || id])
     : Object.entries(builtinNames);
   if (!entries.some(([id]) => id === selected)) entries.push([selected, builtinNames[selected] || selected]);
   providerSelect.replaceChildren(...entries.map(([id, name]) => {
@@ -85,6 +115,7 @@ async function rpc(message) {
 // Without a pairing credential, or after the service rejected it, the main action pairs.
 function needsConnect() { return !saved.serverToken || rejected; }
 function renderMainAction() {
+  if (opening) return;
   mainAction.textContent = needsConnect() ? '连接' : offline ? '重试' : '翻译此页';
 }
 
@@ -102,77 +133,115 @@ function providerNeed(provider) {
   return null;
 }
 
+// Under the menus: the cloud tag, and what the selected service still needs. In the settings: the account.
 function providerHint() {
   const provider = providerSelect.value;
   const need = providerNeed(provider);
-  let text = '', tone = '';
-  if (need) {
-    text = need.text;
-    tone = 'warn';
-  } else if (provider === 'chatgpt' && serviceConfig) {
-    text = serviceConfig.oauth.email ? `${serviceConfig.oauth.email} 已登录` : '已登录';
-    tone = 'ok';
-  } else if (serviceConfig?.providers?.[provider]?.kind === 'openai-compatible') {
-    text = '已配置';
-    tone = 'ok';
-  }
-  providerStatus.textContent = text;
-  if (tone) providerStatus.dataset.tone = tone;
+  providerStatus.textContent = need?.text || '';
+  if (need) providerStatus.dataset.tone = 'warn';
   else delete providerStatus.dataset.tone;
   providerAction.hidden = !need;
   providerAction.textContent = need?.action || '';
-  document.querySelector('#use-chatgpt').hidden = !(serviceConfig?.oauth?.connected && provider !== 'chatgpt');
-  renderActiveMeta();
+  const cloud = isCloud(provider);
+  document.querySelector('#provider-cloud').hidden = !cloud;
+  // A hidden tag still counts in a description, so the menu points to it only while it shows.
+  if (cloud) providerSelect.setAttribute('aria-describedby', 'provider-cloud');
+  else providerSelect.removeAttribute('aria-describedby');
+  const account = provider === 'chatgpt' && serviceConfig?.oauth?.connected;
+  document.querySelector('#provider-account').textContent = account ? (serviceConfig.oauth.email ? `${serviceConfig.oauth.email} 已登录` : '已登录') : '';
 }
 
-// Writes whatever in the form differs from storage. An empty language or model is never written.
-function persist() {
-  if (!loaded) return writes;
-  const changes = {};
-  const provider = providerSelect.value, model = form.elements.model.value.trim(), language = form.elements.targetLanguage.value.trim();
-  if (model !== saved.model || modelPicked !== saved.modelPicked || provider !== saved.provider) {
-    changes.provider = provider;
-    changes.model = model;
-    changes.modelPicked = modelPicked;
-    savedModels = { ...savedModels, [provider]: { model, picked: modelPicked } };
-    changes.savedModels = savedModels;
-  }
-  if (language && language !== saved.targetLanguage) changes.targetLanguage = language;
-  if (!Object.keys(changes).length) return writes;
-  Object.assign(saved, changes);
-  writes = writes.then(() => chrome.storage.local.set(changes)).catch(error => setStatus(error.message, 'error'));
-  return writes;
+// Writes the changes and, once storage accepted them, records them as saved.
+async function store(changes) {
+  await chrome.storage.local.set(changes);
+  const { savedModels: models, ...values } = changes;
+  Object.assign(saved, values);
+  if (models) savedModels = models;
 }
 
-// An empty field, or a model the user never picked by hand, follows the catalog.
-function autoSelectModel(models) {
-  const current = form.elements.model.value;
-  if (!models.length || models.some(model => model.id === current)) return;
-  if (current && modelPicked) return;
-  form.elements.model.value = models[0].id;
-  renderActiveMeta();
-  persist();
+// Saves the provider in the menu together with the model in the field, in one write.
+async function saveSelection() {
+  const provider = providerSelect.value, model = form.elements.model.value.trim();
+  const record = { model, picked: modelPicked, ...(modelBase ? { catalogBase: modelBase } : {}) };
+  if (provider === saved.provider && model === saved.model && modelPicked === saved.modelPicked && savedModels[provider]?.catalogBase === record.catalogBase) return;
+  await store({ provider, model, modelPicked, savedModels: { ...savedModels, [provider]: record } });
 }
 
-async function loadModels() {
-  const sequence = ++modelSequence, provider = providerSelect.value, base = saved.serverUrl, checkId = connectionSequence;
+// What the provider menu shows; a change made while a task runs is drawn back to it.
+let shownProvider = null;
+
+// The service address the catalog confirmed for this provider's model, or '' when nobody confirmed it.
+function catalogBaseFor(provider, model) {
+  const record = savedModels[provider];
+  return model && record?.model === model ? record.catalogBase || '' : '';
+}
+
+// Shows the stored provider and model again, after a switch or a save failed.
+function restoreSelection() {
+  renderProviders(saved.provider);
+  shownProvider = saved.provider;
+  form.elements.model.value = saved.model;
+  modelPicked = saved.modelPicked;
+  modelBase = catalogBaseFor(saved.provider, saved.model);
   document.querySelector('#models').replaceChildren();
   providerHint();
-  if (!saved.serverToken || providerNeed(provider)) return;
-  try {
-    const { models } = await rpc({ action: 'models', provider });
-    if (sequence !== modelSequence || provider !== providerSelect.value || base !== saved.serverUrl || checkId !== connectionSequence) return;
-    for (const model of models) {
-      const option = document.createElement('option');
-      option.value = model.id;
-      option.label = model.name;
-      document.querySelector('#models').append(option);
-    }
-    autoSelectModel(models);
-    if (!models.length) setStatus('未读取到模型。刷新或手动填写。', 'error');
-  } catch (error) {
-    if (sequence === modelSequence) setStatus(error.message, 'error');
+}
+
+// A selection that could not be saved: the stored choice shows again with the error.
+function failSelection(error) {
+  restoreSelection();
+  setStatus(error.message, 'error');
+}
+
+// A hand-picked model, or one a catalog of the current service listed, needs no catalog read.
+function modelConfirmed() {
+  const model = form.elements.model.value.trim();
+  return Boolean(model) && (modelPicked || modelBase === saved.serverUrl);
+}
+
+function showCatalog(models) {
+  document.querySelector('#models').replaceChildren(...models.map(model => {
+    const option = document.createElement('option');
+    option.value = model.id;
+    option.label = model.name;
+    return option;
+  }));
+}
+
+// Reads the catalog for the provider in the menu and puts the model it confirms in the field:
+// the current one when listed or hand-picked, else the first entry. Throws when it cannot.
+async function confirmFromCatalog() {
+  const provider = providerSelect.value, base = saved.serverUrl, token = saved.serverToken;
+  if (!token) throw Error('未连接');
+  const need = providerNeed(provider);
+  if (need) throw Error(need.text);
+  document.querySelector('#models').replaceChildren();
+  const { models = [] } = await rpc({ action: 'models', provider }) || {};
+  // Pairing in another tab can change the service while the catalog is read.
+  if (base !== saved.serverUrl || token !== saved.serverToken) throw Error('本机服务已更换，请重试。');
+  showCatalog(models);
+  const current = form.elements.model.value.trim();
+  if (models.some(model => model.id === current)) {
+    modelBase = base;
+  } else if (!(current && modelPicked)) {
+    if (!models.length) throw Error(NO_MODELS);
+    form.elements.model.value = models[0].id;
+    modelPicked = false;
+    modelBase = base;
   }
+  if (!models.length) setStatus(NO_MODELS, 'error');
+}
+
+// The catalog for the stored provider, read when the settings open or on refresh.
+function loadModels() {
+  return exclusive(async () => {
+    try {
+      await confirmFromCatalog();
+      await saveSelection();
+    } catch (error) {
+      failSelection(error);
+    }
+  });
 }
 
 async function refreshConnection() {
@@ -182,10 +251,10 @@ async function refreshConnection() {
   offline = false;
   setStatus('');
   renderProviders();
+  providerHint();
   if (!saved.serverToken) {
     renderMainAction();
     setConnection('disconnected', '未连接');
-    providerHint();
     return;
   }
   setConnection('checking', '');
@@ -197,7 +266,8 @@ async function refreshConnection() {
     setConnection('connected', '已连接');
     renderProviders();
     renderMainAction();
-    await loadModels();
+    providerHint();
+    if (drawer.open) loadModels();
   } catch (error) {
     if (sequence !== connectionSequence) return;
     setConnection('error', error.message);
@@ -211,7 +281,8 @@ async function refreshConnection() {
 // Only local storage gates the controls. The service check runs on its own and may hang.
 const ready = chrome.storage.local.get(null).then(stored => {
   const config = { ...LocalLensCore.defaults, serverToken: '', ...stored };
-  for (const key of ['serverUrl', 'model', 'targetLanguage']) if (form.elements[key]) form.elements[key].value = config[key];
+  for (const key of ['serverUrl', 'model']) form.elements[key].value = config[key];
+  renderLanguages(config.targetLanguage);
   Object.assign(saved, { serverUrl: config.serverUrl, serverToken: config.serverToken, provider: config.provider, model: config.model, targetLanguage: config.targetLanguage });
   // Installs from before the flag existed count a non-default stored model as picked by hand.
   savedModels = { ...stored.savedModels };
@@ -220,26 +291,78 @@ const ready = chrome.storage.local.get(null).then(stored => {
   }
   modelPicked = stored.modelPicked ?? (Boolean(stored.model) && stored.model !== providerModels[config.provider]);
   saved.modelPicked = modelPicked;
+  modelBase = catalogBaseFor(config.provider, config.model);
   renderProviders(config.provider);
+  providerHint();
   renderMainAction();
-  renderActiveMeta();
   loaded = true;
-  setFieldsDisabled(false);
+  setLocked(false);
   refreshConnection();
 }).catch(error => setStatus(error.message, 'error'));
 
-form.elements.model.addEventListener('input', () => { modelPicked = true; renderActiveMeta(); persist(); });
-form.elements.targetLanguage.addEventListener('input', () => { renderActiveMeta(); persist(); });
-providerSelect.addEventListener('change', () => {
-  const provider = providerSelect.value, remembered = savedModels[provider];
-  form.elements.model.value = remembered?.model || providerModels[provider] || '';
-  modelPicked = Boolean(remembered?.picked);
-  setStatus('');
-  loadModels();
-  persist();
+// A model typed by hand is confirmed, so it is saved together with the provider in the menu.
+// A blank model is never written.
+form.elements.model.addEventListener('change', () => {
+  if (busy) return;
+  const model = form.elements.model.value.trim();
+  if (!model) { form.elements.model.value = saved.model; return; }
+  modelPicked = true;
+  modelBase = '';
+  exclusive(async () => {
+    try { await saveSelection(); } catch (error) { failSelection(error); }
+  });
 });
-form.elements.serverUrl.addEventListener('change', async () => {
-  await ready;
+
+// Saves one language. A failed write shows the stored language again.
+function saveLanguage(language) {
+  return exclusive(async () => {
+    if (language === saved.targetLanguage) return;
+    try { await store({ targetLanguage: language }); } catch (error) {
+      renderLanguages(saved.targetLanguage);
+      setStatus(error.message, 'error');
+    }
+  });
+}
+languageSelect.addEventListener('change', () => {
+  if (busy) { renderLanguages(saved.targetLanguage); return; }
+  saveLanguage(languageSelect.value);
+});
+// Another language typed in the settings joins the menu and is saved. An empty entry changes nothing.
+customLanguage.addEventListener('change', () => {
+  const language = customLanguage.value.trim();
+  customLanguage.value = '';
+  if (busy || !language) return;
+  renderLanguages(language);
+  saveLanguage(language);
+});
+form.addEventListener('submit', event => event.preventDefault());
+
+// A new provider is saved with its model in one write. A model nobody confirmed is checked against the
+// catalog first. When that fails, or the write fails, the stored choice shows again with the error.
+providerSelect.addEventListener('focus', () => { shownProvider = providerSelect.value; });
+providerSelect.addEventListener('change', () => {
+  if (busy) { renderProviders(shownProvider ?? saved.provider); providerHint(); return; }
+  exclusive(async () => {
+    const provider = providerSelect.value, remembered = savedModels[provider];
+    form.elements.model.value = remembered?.model || providerModels[provider] || '';
+    modelPicked = Boolean(remembered?.picked);
+    modelBase = catalogBaseFor(provider, form.elements.model.value);
+    setStatus('');
+    providerHint();
+    try {
+      if (!modelConfirmed() || drawer.open) await confirmFromCatalog();
+      await saveSelection();
+    } catch (error) {
+      failSelection(error);
+    }
+  });
+  shownProvider = providerSelect.value;
+});
+
+// A new address starts without a credential, because a credential belongs to one service.
+// A failed write shows the stored address again; submitting it again retries.
+form.elements.serverUrl.addEventListener('change', () => {
+  if (busy) { form.elements.serverUrl.value = saved.serverUrl; return; }
   let base;
   try {
     if (!form.elements.serverUrl.checkValidity()) throw Error(form.elements.serverUrl.validationMessage || '服务地址无效');
@@ -250,11 +373,16 @@ form.elements.serverUrl.addEventListener('change', async () => {
   }
   form.elements.serverUrl.value = base;
   if (base === saved.serverUrl) return;
-  // A credential belongs to one service. A new address starts without it.
-  const update = { serverUrl: base, serverToken: '' };
-  Object.assign(saved, update);
-  try { await chrome.storage.local.set(update); } catch (error) { setStatus(error.message, 'error'); }
-  refreshConnection();
+  exclusive(async () => {
+    try {
+      await store({ serverUrl: base, serverToken: '' });
+    } catch (error) {
+      form.elements.serverUrl.value = saved.serverUrl;
+      setStatus(error.message, 'error');
+      return;
+    }
+    refreshConnection();
+  });
 });
 
 // Pairing can finish in another tab while the popup is open.
@@ -277,8 +405,8 @@ async function connect() {
   await chrome.tabs.create({ url: LocalLensCore.serverBase(saved.serverUrl) + '/connect.html#' + new URLSearchParams({ extension: chrome.runtime.id }) });
 }
 
-document.querySelector('#refresh-models').onclick = () => { setStatus(''); return loadModels(); };
-document.querySelector('#use-chatgpt').onclick = () => { providerSelect.value = 'chatgpt'; providerSelect.dispatchEvent(new Event('change')); };
+refreshButton.onclick = () => { setStatus(''); return loadModels(); };
+drawer.addEventListener('toggle', () => { if (drawer.open) loadModels(); });
 providerAction.onclick = () => {
   try { openManagement(providerSelect.value); } catch (error) { setStatus(error.message, 'error'); }
 };
@@ -286,13 +414,30 @@ document.querySelector('#manage').onclick = () => {
   try { openManagement(); } catch (error) { setStatus(error.message, 'error'); }
 };
 
+// Opening confirms the model (reading the catalog when needed), saves it, checks the pairing and then
+// opens the reader. The button shows its progress and every other control stays locked meanwhile.
 mainAction.onclick = async () => {
-  try {
-    await ready;
-    if (needsConnect()) { await connect(); return; }
-    if (offline) { await refreshConnection(); return; }
-    await writes;
-    await LocalLensEntry.open(chrome, { command: 'translatePage' });
-    window.close();
-  } catch (error) { setStatus(error.message, 'error'); }
+  if (busy) return;
+  if (!loaded) await ready;
+  if (busy) return;
+  if (needsConnect()) { await connect().catch(error => setStatus(error.message, 'error')); return; }
+  if (offline) { await refreshConnection(); return; }
+  await exclusive(async () => {
+    opening = true;
+    mainAction.textContent = '正在打开…';
+    mainAction.setAttribute('aria-busy', 'true');
+    try {
+      if (!modelConfirmed()) await confirmFromCatalog();
+      await saveSelection();
+      if (needsConnect()) { await connect(); return; }
+      await LocalLensEntry.open(chrome, { command: 'translatePage' });
+      window.close();
+    } catch (error) {
+      setStatus(error.message, 'error');
+    } finally {
+      opening = false;
+      mainAction.removeAttribute('aria-busy');
+      renderMainAction();
+    }
+  });
 };

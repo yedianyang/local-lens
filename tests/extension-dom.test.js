@@ -1608,3 +1608,66 @@ test('an empty notes list shows a graphic and no sentence', async () => {
     f.close();
   }
 });
+
+test('one storage event that changes provider and model together switches the pair between batches', async () => {
+  const {api, instances} = stubTranslator();
+  const listeners = [];
+  const sent = [];
+  const f = fixture('<p>Paragraph</p>', async message => {
+    if (message.action === 'translate') sent.push([message.provider, message.model]);
+    return translateAll(message);
+  }, undefined, {
+    translator: api,
+    storage: async () => ({provider: 'deepseek', model: 'deepseek-chat'}),
+    onChanged: {addListener: fn => { listeners.push(fn); }},
+  });
+  try {
+    await turn();
+    const engine = instances[0];
+    await engine.options.translate(['Before'], undefined, '简体中文');
+    listeners.forEach(fn => fn({provider: {newValue: 'custom-x'}, model: {newValue: 'm1'}}, 'local'));
+    await engine.options.translate(['After'], undefined, '简体中文');
+    assert.deepEqual(sent, [['deepseek', 'deepseek-chat'], ['custom-x', 'm1']]);
+  } finally {
+    f.close();
+  }
+});
+
+test('P8: reader commands that arrive before the settings were read wait for them', async () => {
+  for (const command of ['translatePage', 'translateSelection']) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const sent = [];
+    const f = fixture('<p>Paragraph</p>', async message => {
+      if (message.action === 'translate') sent.push([message.provider, message.model]);
+      return translateAll(message);
+    }, undefined, {storage: async () => { await gate; return {provider: 'deepseek', model: 'deepseek-chat', targetLanguage: '简体中文'}; }});
+    try {
+      const replies = [];
+      f.listener({action: 'reader', command, text: 'Selected words', pageUrl: f.w.location.href}, {id: 'test-lens'}, reply => replies.push(reply));
+      assert.equal(replies[0]?.ok, true, command);
+      await turn();
+      assert.deepEqual(sent, [], command + ' must not translate before the settings arrive');
+      release();
+      await turn(); await turn(); await turn();
+      assert.ok(sent.length > 0, command);
+      // Page batches name their pair. A selection request names none, so the background reads storage.
+      if (command === 'translatePage') for (const pair of sent) assert.deepEqual(pair, ['deepseek', 'deepseek-chat'], command);
+    } finally {
+      f.close();
+    }
+  }
+  // A storage that fails still lets the command run with the defaults.
+  const sent = [];
+  const f = fixture('<p>Paragraph</p>', async message => {
+    if (message.action === 'translate') sent.push([message.provider, message.model]);
+    return translateAll(message);
+  }, undefined, {storage: async () => { throw Error('storage gone'); }});
+  try {
+    f.listener({action: 'reader', command: 'translatePage', pageUrl: f.w.location.href}, {id: 'test-lens'}, () => {});
+    await turn(); await turn(); await turn();
+    assert.deepEqual(sent[0], ['ollama', 'qwen3:4b']);
+  } finally {
+    f.close();
+  }
+});

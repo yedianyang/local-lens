@@ -63,7 +63,7 @@
 
 html, body {
   margin: 0;
-  min-width: 340px;
+  min-width: 360px;
   background: var(--canvas);
   color: var(--ink);
   font: 400 var(--text-sm)/1.5 var(--font);
@@ -73,10 +73,10 @@ html, body {
 .popup-shell {
   width: min(360px, 100%);
   margin: 0 auto;
-  padding: var(--s4);
+  padding: var(--s3) var(--s4);
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  gap: var(--s3);
 }
 
 .top-bar {
@@ -85,7 +85,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  min-height: 32px;
+  min-height: 24px;
 }
 
 .brand {
@@ -164,28 +164,47 @@ h1 {
   gap: var(--s2);
 }
 
-.active-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+.choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s2);
-  font-size: var(--text-xs);
-  color: var(--ink-2);
-  min-height: 20px;
-  padding: 0 var(--s1);
 }
 
-.active-meta:empty { display: none; }
-.active-meta span:empty { display: none; }
-
-#active-model {
-  font-family: var(--mono);
-  color: var(--ink);
+.choice {
+  position: relative;
   min-width: 0;
-  overflow-wrap: anywhere;
 }
+
+.choice::after {
+  content: "";
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--ink-2);
+  border-bottom: 1.5px solid var(--ink-2);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.choice select {
+  appearance: none;
+  padding-right: 32px;
+  background: var(--surface);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.choice:has(.tag-cloud:not([hidden])) select { padding-right: 68px; }
 
 .tag-cloud {
+  position: absolute;
+  right: 28px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
@@ -193,6 +212,8 @@ h1 {
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--text-xs);
+  line-height: 1.4;
+  pointer-events: none;
 }
 
 button, input, select {
@@ -225,13 +246,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
 .primary {
   width: 100%;
-  min-height: 44px;
+  min-height: 40px;
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
 }
 
 .primary:hover { background: var(--accent-hover); }
+.primary[aria-busy="true"]:disabled { opacity: 0.8; cursor: progress; }
 
 .secondary {
   background: var(--surface);
@@ -270,35 +292,37 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
 form {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
 }
 
-details {
-  border-radius: var(--r-md);
-  background: var(--surface);
-  border: 1px solid var(--line);
+.foot {
+  position: relative;
 }
 
-.sub-drawer {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
+/* The settings row takes 32 px of layout; its two controls reach 4 px past it on both sides,
+   so each one is 40 px tall to hit. */
+#manage {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  min-height: 40px;
 }
 
-.sub-drawer > summary {
-  padding: 0 var(--s1);
-}
-
-.sub-drawer > .drawer-body {
-  padding: var(--s2) 0 0;
+#settings-drawer > summary {
+  margin: -4px 0;
 }
 
 summary {
   list-style: none;
+  width: fit-content;
+  min-width: 40px;
   min-height: 40px;
-  padding: 0 var(--s3);
+  padding: 0 var(--s2);
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--s2);
   cursor: pointer;
   font-size: var(--text-sm);
   font-weight: 500;
@@ -325,7 +349,7 @@ details[open] > summary .chevron {
 }
 
 .drawer-body {
-  padding: 0 var(--s3) var(--s3);
+  padding: var(--s2) 0 0;
   display: flex;
   flex-direction: column;
   gap: var(--s4);
@@ -354,8 +378,12 @@ input, select {
   background: var(--canvas);
   color: var(--ink);
   font-size: var(--text-sm);
-  transition: background-color var(--motion-micro), color var(--motion-micro);
+  transition: background-color var(--motion-micro), color var(--motion-micro), opacity var(--motion-state);
 }
+
+input:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
+.choice::after { transition: opacity var(--motion-state); }
+.choice:has(select:disabled)::after { opacity: 0.45; }
 
 .sub-drawer input {
   background: var(--canvas);
@@ -406,11 +434,6 @@ input::placeholder { color: var(--ink-3); }
 #status[data-tone="error"] {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.popup-foot {
-  display: flex;
-  justify-content: flex-end;
 }
 
 @keyframes ll-pulse {

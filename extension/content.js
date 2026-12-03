@@ -314,7 +314,9 @@
   translator.setLanguage(targetLanguage);
   showMeta();
   const settings = createSettings({core, chrome, onChange: useSettings});
-  void settings.load();
+  // Commands from the popup or the context menu wait for this read, so the first batch uses the
+  // service and model the popup just saved. A failed read leaves the defaults in place.
+  const settingsRead = settings.load().catch(() => {});
   settings.subscribe();
 
   // The switch, the header dot and the numbers carry the page state. #status only gets errors
@@ -615,10 +617,18 @@
         if (text.length > MAX_SELECTION) throw fail('selectionTooLong');
       }
       show();
-      if (message.command === 'translatePage' && translator.state !== 'on') translator.start();
+      const page = pageKey();
+      if (message.command === 'translatePage') {
+        void settingsRead.then(() => {
+          if (pageKey() === page && translator.state !== 'on') translator.start();
+        });
+      }
       if (message.command === 'translateSelection') {
         selection.capture(text, {pinned: true});
-        void selection.translate(selection.getCaptured());
+        const captured = selection.getCaptured();
+        void settingsRead.then(() => {
+          if (pageKey() === page && selection.getCaptured() === captured) void selection.translate(captured);
+        });
       }
       if (message.command === 'saveArticle') void saveArticle();
       respond({ok: true});
