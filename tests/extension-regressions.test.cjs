@@ -105,7 +105,7 @@ test('E2a: pending storage read leaves preferences unmodified', async () => {
   } finally {w.close();}
 });
 
-test('E2b: the model response from the old address never gets saved', async () => {
+test('E2b: the address cannot change while the catalog is read, so the catalog answer is saved for the address it came from', async () => {
   const oldCatalog = deferred();
   const w = new JSDOM(read('extension/popup.html'), {url:'https://extension.test',runScripts:'outside-only'}).window;
   const stored = {provider:'ollama',model:'qwen3:4b',serverToken:'paired'};

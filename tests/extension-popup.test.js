@@ -392,13 +392,15 @@ test('switching to a first-used service saves the provider only together with it
   assert.equal(writes[0].savedModels['custom-x'].model,'m1');
  }finally{p.w.close();}
 });
-test('a failed catalog or storage write puts the previous service back with an error',async()=>{
+test('a failed catalog keeps the new service unsaved and asks for its model; a failed storage write puts the previous service back',async()=>{
  const failed=switchPopup(()=>({ok:false,status:502,error:'模型服务不可用'}));
  try{
   await turn();await turn();
-  pickProvider(failed.w,'custom-x');await turn();await turn();
-  assert.equal(failed.form.elements.provider.value,'deepseek');assert.equal(failed.form.elements.model.value,'deepseek-chat');
+  pickProvider(failed.w,'custom-x');await turn();await turn();await turn();
+  assert.equal(failed.form.elements.provider.value,'custom-x');
   assert.deepEqual(failed.providerWrites(),[]);assert.match(failed.status(),/模型服务不可用/);
+  assert.equal(failed.w.document.querySelector('#settings-drawer').open,true);
+  assert.equal(failed.w.document.activeElement,failed.form.elements.model);
  }finally{failed.w.close();}
  const full=switchPopup(()=>({ok:true,data:{models:[{id:'m1',name:'M1'}]}}));
  try{
@@ -490,21 +492,48 @@ test('P6: failed language and address writes show the saved values again, keep t
   assert.equal(p.saved.serverUrl,'http://127.0.0.1:49999');
  }finally{p.w.close();}
 });
-test('P7: an empty catalog for a new service restores the saved choice with an error, and an unpaired switch is not silent',async()=>{
+test('P7: an empty catalog for a new service keeps it unsaved, and the model typed next is saved with that service',async()=>{
  const p=switchPopup(()=>({ok:true,data:{models:[]}}));
  try{
   await turn();await turn();
   pickProvider(p.w,'custom-x');await turn();await turn();await turn();
-  assert.equal(p.form.elements.provider.value,'deepseek');assert.equal(p.form.elements.model.value,'deepseek-chat');
-  assert.notEqual(p.status(),'');assert.deepEqual(p.providerWrites(),[]);
+  assert.equal(p.form.elements.provider.value,'custom-x');
+  assert.equal(p.status(),'未读取到模型。刷新或手动填写。');assert.deepEqual(p.providerWrites(),[]);
+  assert.equal(p.w.document.querySelector('#settings-drawer').open,true);
+  assert.equal(p.w.document.activeElement,p.form.elements.model);
+  await turn();await turn();
+  // Opening the settings for the typed model reads no second catalog and keeps the field usable.
+  assert.equal(p.messages.filter(message=>message.action==='models').length,1);
+  assert.equal(p.form.elements.model.disabled,false);
+  // A blank entry does not bring the other service's model into the field.
+  model(p.w,'  ');await turn();
+  assert.equal(p.form.elements.model.value,'');assert.deepEqual(p.providerWrites(),[]);
+  model(p.w,'my-model');await turn();await turn();
+  const writes=p.providerWrites();
+  assert.equal(writes.length,1);
+  assert.deepEqual([writes[0].provider,writes[0].model,writes[0].modelPicked],['custom-x','my-model',true]);
+  assert.notEqual(writes[0].savedModels.deepseek?.model,'my-model');
  }finally{p.w.close();}
+});
+test('P7: an unpaired switch keeps the new service unsaved and shows that the popup is not connected',async()=>{
  const unpaired=popup({provider:'ollama',model:'qwen3:4b'});
  try{
   await turn();
-  pickProvider(unpaired.w,'deepseek');await turn();
+  pickProvider(unpaired.w,'deepseek');await turn();await turn();
   assert.deepEqual(unpaired.writes,[]);
-  assert.ok(unpaired.form.elements.provider.value==='ollama'||unpaired.status()!=='','the unsaved choice must be visible');
+  assert.equal(unpaired.form.elements.provider.value,'deepseek');
+  assert.equal(unpaired.status(),'未连接');
  }finally{unpaired.w.close();}
+});
+test('with the settings open, a switch to a service whose model was picked before saves even when the optional catalog read fails',async()=>{
+ const p=popup({serverToken:'paired',provider:'deepseek',model:'deepseek-chat',modelPicked:true,savedModels:{'custom-x':{model:'x-model',picked:true}}},{responder:message=>Promise.resolve(message.action==='models'?{ok:false,status:502,error:'模型服务不可用'}:config(switchProviders))});
+ try{
+  await turn();await turn();
+  openSettings(p.w);await turn();await turn();await turn();
+  pickProvider(p.w,'custom-x');await turn();await turn();await turn();
+  assert.deepEqual([p.saved.provider,p.saved.model],['custom-x','x-model']);
+  assert.match(p.status(),/模型服务不可用/);
+ }finally{p.w.close();}
 });
 // One task at a time: while a save or a catalog read runs, every control that could start another is locked.
 const LOCKED=['[name=provider]','[name=targetLanguage]','[name=customLanguage]','[name=model]','[name=serverUrl]','#refresh-models','#open-reader'];

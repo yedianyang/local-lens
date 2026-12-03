@@ -193,6 +193,21 @@ function failSelection(error) {
   setStatus(error.message, 'error');
 }
 
+// A new service whose catalog gave no model stays in the menu unsaved. The settings open, and the model
+// typed there is saved together with this service. The caller focuses the field once it is unlocked.
+function awaitModel(error) {
+  setStatus(error.message, 'error');
+  // The catalog was just read, so the toggle this opening fires reads none.
+  if (!drawer.open) skipNextToggle = true;
+  drawer.open = true;
+}
+let skipNextToggle = false;
+
+// True when the menu shows a service that storage does not hold yet.
+function unsavedProvider() {
+  return providerSelect.value !== saved.provider;
+}
+
 // A hand-picked model, or one a catalog of the current service listed, needs no catalog read.
 function modelConfirmed() {
   const model = form.elements.model.value.trim();
@@ -237,10 +252,12 @@ function loadModels() {
   return exclusive(async () => {
     try {
       await confirmFromCatalog();
-      await saveSelection();
     } catch (error) {
-      failSelection(error);
+      if (unsavedProvider()) setStatus(error.message, 'error');
+      else failSelection(error);
+      return;
     }
+    try { await saveSelection(); } catch (error) { failSelection(error); }
   });
 }
 
@@ -305,7 +322,7 @@ const ready = chrome.storage.local.get(null).then(stored => {
 form.elements.model.addEventListener('change', () => {
   if (busy) return;
   const model = form.elements.model.value.trim();
-  if (!model) { form.elements.model.value = saved.model; return; }
+  if (!model) { form.elements.model.value = unsavedProvider() ? '' : saved.model; return; }
   modelPicked = true;
   modelBase = '';
   exclusive(async () => {
@@ -338,7 +355,8 @@ customLanguage.addEventListener('change', () => {
 form.addEventListener('submit', event => event.preventDefault());
 
 // A new provider is saved with its model in one write. A model nobody confirmed is checked against the
-// catalog first. When that fails, or the write fails, the stored choice shows again with the error.
+// catalog first; when the catalog gives none, the service waits unsaved for a typed model. A catalog read
+// only because the settings are open does not stop a confirmed model. A failed write shows the stored choice.
 providerSelect.addEventListener('focus', () => { shownProvider = providerSelect.value; });
 providerSelect.addEventListener('change', () => {
   if (busy) { renderProviders(shownProvider ?? saved.provider); providerHint(); return; }
@@ -349,13 +367,17 @@ providerSelect.addEventListener('change', () => {
     modelBase = catalogBaseFor(provider, form.elements.model.value);
     setStatus('');
     providerHint();
-    try {
-      if (!modelConfirmed() || drawer.open) await confirmFromCatalog();
-      await saveSelection();
-    } catch (error) {
-      failSelection(error);
+    if (!modelConfirmed() || drawer.open) {
+      try {
+        await confirmFromCatalog();
+      } catch (error) {
+        if (!modelConfirmed()) { awaitModel(error); return true; }
+        setStatus(error.message, 'error');
+      }
     }
-  });
+    try { await saveSelection(); } catch (error) { failSelection(error); }
+    return false;
+  }).then(waiting => { if (waiting) form.elements.model.focus(); });
   shownProvider = providerSelect.value;
 });
 
@@ -406,7 +428,10 @@ async function connect() {
 }
 
 refreshButton.onclick = () => { setStatus(''); return loadModels(); };
-drawer.addEventListener('toggle', () => { if (drawer.open) loadModels(); });
+drawer.addEventListener('toggle', () => {
+  if (skipNextToggle) { skipNextToggle = false; return; }
+  if (drawer.open) loadModels();
+});
 providerAction.onclick = () => {
   try { openManagement(providerSelect.value); } catch (error) { setStatus(error.message, 'error'); }
 };
