@@ -104,26 +104,26 @@
   const ICON_NOTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h8v11H4zM6 6h4M6 8.5h4"/></svg>';
   const ICON_CLOSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>';
   shadow.innerHTML = `<style>${TOKENS}
- .panel{width:min(336px,calc(100vw - 32px));max-height:calc(100vh - 88px);overflow:auto;overscroll-behavior:contain;
+ .panel{width:min(296px,calc(100vw - 32px));max-height:calc(100vh - 88px);overflow:auto;overscroll-behavior:contain;
   background:var(--floating);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow)}
- header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:var(--s1);padding:var(--s1) var(--s1) var(--s1) var(--s4);
+ header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:var(--s1);padding:0 0 0 var(--s3);
   background:var(--floating);touch-action:none;cursor:grab;user-select:none}
  header:active{cursor:grabbing}
  .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-3);flex:none;transition:background-color var(--motion-state)}
  .panel[data-page=on] .dot{background:var(--accent)}
  .panel[data-page=busy] .dot{background:var(--accent);animation:lens-pulse 1.2s ease-in-out infinite}
  .panel[data-page=error] .dot{background:var(--danger)}
- header strong{flex:1;min-width:0;padding-left:var(--s2);font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--ink-2)}
+ header strong{flex:none;padding-left:var(--s1);white-space:nowrap;font-size:13px;font-weight:600;letter-spacing:-.01em;color:var(--ink-2)}
  #progress{font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink-2);padding:0 var(--s1)}
  .icon{width:40px;padding:0;color:var(--ink-3)}.icon:hover{color:var(--ink)}
  #fold svg{transition:transform var(--motion-state)}
  .collapsed #fold svg{transform:rotate(180deg)}
- main{display:flex;flex-direction:column;gap:var(--s4);padding:var(--s1) var(--s4) var(--s4);animation:lens-in var(--motion-state)}
- .controls{display:flex;flex-direction:column;gap:var(--s2)}
- .switch{position:relative;overflow:hidden;justify-content:space-between;width:100%;min-height:48px;padding:0 var(--s3) 0 var(--s4);border-radius:var(--r-md);background:var(--surface);font-size:15px;font-weight:600}
+ main{display:flex;flex-direction:column;gap:var(--s3);padding:0 var(--s3) var(--s3);animation:lens-in var(--motion-state)}
+ .controls{display:flex;flex-direction:column;gap:var(--s1)}
+ .switch{position:relative;overflow:hidden;justify-content:space-between;width:100%;min-height:40px;padding:0 var(--s2) 0 var(--s3);border-radius:var(--r-sm);background:var(--surface);font-size:14px;font-weight:600}
  .switch:hover{background:var(--surface-2)}
  .switch:active{transform:scale(.98)}
- .switch.secondary{min-height:44px;font-size:14px;font-weight:500}
+ .switch.secondary{font-weight:500}
  .track{position:relative;width:36px;height:22px;border-radius:var(--r-pill);background:var(--surface-2);flex:none;
   box-shadow:inset 0 0 0 1px var(--line);transition:background-color var(--motion-state)}
  .thumb{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--floating);
@@ -135,15 +135,17 @@
  .switch[aria-pressed=true] .track{background:var(--accent);box-shadow:none}
  .switch[aria-pressed=true] .thumb{transform:translateX(14px)}
  .chips{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s2);animation:lens-in var(--motion-state)}
- .chips button{background:var(--surface);border-radius:var(--r-md)}
+ .chips button{background:var(--surface)}
  .chips button:hover{background:var(--surface-2)}
- nav{display:flex;gap:var(--s1);padding-top:var(--s2);border-top:1px solid var(--line)}
+ .bar{display:flex;align-items:center;gap:var(--s1)}
+ nav{display:flex;flex:1;gap:var(--s1)}
  nav button{flex:1;color:var(--ink-2)}
+ #saveArticle{flex:none}
  nav button[aria-selected=true]{color:var(--ink);background:var(--surface)}
- .meta{max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ink-3)}
+ .meta{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--ink-3)}
  .count{font-size:12px;font-weight:400;font-variant-numeric:tabular-nums;color:var(--ink-3)}
  .count:empty{display:none}
- [role=tabpanel]{display:flex;flex-direction:column;gap:var(--s2);animation:lens-in var(--motion-state)}
+ [role=tabpanel]{display:flex;flex-direction:column;gap:var(--s1);animation:lens-in var(--motion-state)}
  textarea{display:block;width:100%;min-height:80px;max-height:240px;resize:vertical;margin:0;padding:var(--s2) var(--s3);
   border:0;border-radius:var(--r-md);background:var(--surface);color:var(--ink);line-height:1.5;transition:background-color var(--motion-micro)}
  textarea:focus{background:var(--surface-2)}
@@ -161,17 +163,17 @@
   linear-gradient(var(--surface-2),var(--surface-2)) var(--s3) 32px/88% 10px no-repeat,linear-gradient(var(--surface-2),var(--surface-2)) var(--s3) 52px/52% 10px no-repeat,var(--surface);
   animation:lens-shimmer 1.2s ease-in-out infinite}
  #saveAnswer{align-self:flex-start}
- #noteList{display:flex;flex-direction:column;gap:var(--s3)}
+ #noteList{display:flex;flex-direction:column;gap:var(--s1)}
  #noteList:empty{display:none}
  article{display:flex;flex-direction:column;gap:var(--s1);font-size:13px;line-height:1.55}
  article p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
- article+article{padding-top:var(--s3);border-top:1px solid var(--line)}
+ article+article{padding-top:var(--s1);border-top:1px solid var(--line)}
  article a{align-self:flex-start;color:var(--ink-3);font-size:12px;text-decoration:none;white-space:normal}
  article a:hover{color:var(--accent);text-decoration:underline}
- #status{margin:0 var(--s4) var(--s4);padding:var(--s2) var(--s3);border-radius:var(--r-sm);font-size:12px;line-height:1.5;
+ #status{margin:0 var(--s3) var(--s3);padding:var(--s2) var(--s3);border-radius:var(--r-sm);font-size:12px;line-height:1.5;
   font-variant-numeric:tabular-nums;overflow-wrap:anywhere;background:var(--danger-soft);color:var(--danger);animation:lens-in var(--motion-micro)}
  #status:empty{display:none}
- #notice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:0 var(--s4) var(--s4)}
+ #notice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1);margin:0 var(--s3) var(--s3)}
  #notice #status{flex:1 1 100%;margin:0}
  #noticeActions{display:flex;gap:var(--s1)}
  .context{display:flex;align-items:center;gap:var(--s1);min-width:0;padding-left:var(--s3);border-radius:var(--r-md);background:var(--accent-soft);color:var(--accent);font-size:13px}
@@ -186,7 +188,7 @@
  #undo{color:var(--accent);font-weight:600}
  #status[data-tone=ok]{background:var(--accent-soft);color:var(--accent)}
  #status[data-tone=info]{background:var(--surface);color:var(--ink-2)}
- .collapsed{width:auto}
+ .collapsed{width:auto;max-width:min(296px,calc(100vw - 32px))}
  .collapsed main,.collapsed #notice{display:none}
  </style>
 <section class="panel" aria-label="Local Lens" data-page="off">
@@ -195,10 +197,9 @@
   <div class="controls">
    <button id="translate" class="switch" aria-pressed="false"><span>翻译网页</span><span class="track" aria-hidden="true"><span class="thumb"></span></span><span class="meter" aria-hidden="true"></span></button>
    <button id="youtube" class="switch secondary" aria-pressed="false" hidden><span>字幕</span><span class="track" aria-hidden="true"><span class="thumb"></span></span></button>
-   <button id="saveArticle" type="button" class="quiet">收藏本页</button>
   </div>
   <div id="selectionActions" class="chips" hidden><button id="selection">翻译</button><button id="explain">解释</button><button id="saveSelection">记下</button></div>
-  <nav role="tablist"><button data-tab="ask" aria-selected="false" role="tab" aria-controls="view-ask">问答</button><button data-tab="notes" aria-selected="false" role="tab" aria-controls="view-notes">笔记<span id="noteCount" class="count"></span></button></nav>
+  <div class="bar"><nav role="tablist"><button data-tab="ask" aria-selected="false" role="tab" aria-controls="view-ask">问答</button><button data-tab="notes" aria-selected="false" role="tab" aria-controls="view-notes">笔记<span id="noteCount" class="count"></span></button></nav><button id="saveArticle" type="button" class="quiet">收藏本页</button></div>
   <section data-view="ask" id="view-ask" role="tabpanel" hidden>
    <div id="context" class="context" hidden><span id="contextText"></span><button id="contextClear" class="icon" aria-label="${TEXT.removeContext}">${ICON_CLOSE}</button></div>
    <textarea id="question" rows="3" aria-label="问题或笔记" placeholder="问题或想法"></textarea>

@@ -63,7 +63,7 @@
 
 html, body {
   margin: 0;
-  min-width: 360px;
+  min-width: 320px;
   background: var(--canvas);
   color: var(--ink);
   font: 400 var(--text-sm)/1.5 var(--font);
@@ -71,12 +71,12 @@ html, body {
 }
 
 .popup-shell {
-  width: min(360px, 100%);
+  width: min(320px, 100%);
   margin: 0 auto;
-  padding: var(--s3) var(--s4);
+  padding: var(--s2) var(--s3);
   display: flex;
   flex-direction: column;
-  gap: var(--s3);
+  gap: var(--s2);
 }
 
 .top-bar {
@@ -85,7 +85,8 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: var(--s2);
-  min-height: 24px;
+  min-height: 20px;
+  line-height: 20px;
 }
 
 .brand {
@@ -161,13 +162,14 @@ h1 {
 .hero-action {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s1);
 }
 
 .choices {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--s2);
+  /* The service menu also holds the cloud tag, so it gets the wider share. */
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--s1);
 }
 
 .choice {
@@ -301,17 +303,17 @@ form {
   position: relative;
 }
 
-/* The settings row takes 32 px of layout; its two controls reach 4 px past it on both sides,
+/* The settings row takes 24 px of layout; its two controls reach 8 px past it on both sides,
    so each one is 40 px tall to hit. */
 #manage {
   position: absolute;
-  top: -4px;
-  right: 0;
+  top: -8px;
+  right: calc(var(--s2) * -1);
   min-height: 40px;
 }
 
 #settings-drawer > summary {
-  margin: -4px 0;
+  margin: -8px 0 -8px calc(var(--s2) * -1);
 }
 
 summary {
@@ -349,17 +351,17 @@ details[open] > summary .chevron {
 }
 
 .drawer-body {
-  padding: var(--s2) 0 0;
+  padding: var(--s3) 0 0;
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  gap: var(--s3);
   animation: ll-reveal var(--motion-state);
 }
 
 .field-group {
   display: flex;
   flex-direction: column;
-  gap: var(--s2);
+  gap: var(--s1);
 }
 
 .input-row {

@@ -62,7 +62,7 @@ async function openPopup({stored = {}, providers = PROVIDERS, hold = [], colorSc
 
 const shellBox = page => page.evaluate(() => {
   const shell = document.querySelector('.popup-shell').getBoundingClientRect();
-  return {height: shell.height, right: shell.right, scrollWidth: document.documentElement.scrollWidth};
+  return {height: shell.height, width: shell.width, right: shell.right, scrollWidth: document.documentElement.scrollWidth};
 });
 
 // Every control sits inside the popup, and no two of them cover each other.
@@ -78,16 +78,19 @@ const overlaps = page => page.evaluate(() => {
   return hits;
 });
 
-test('a connected popup without errors stays under 200 px tall at 375 px wide, in light and dark', async () => {
+test('a connected popup without errors is at most 320 px wide and 164 px tall, in light and dark', async () => {
   for (const colorScheme of ['light', 'dark']) {
     const {context, page} = await openPopup({stored: {provider: 'deepseek', model: 'deepseek-chat', modelPicked: true}, colorScheme});
     try {
       const box = await shellBox(page);
-      assert.ok(box.height < 200, `${colorScheme}: popup is ${box.height}px tall`);
+      assert.ok(box.height <= 164, `${colorScheme}: popup is ${box.height}px tall`);
+      assert.ok(box.width <= 320, `${colorScheme}: popup is ${box.width}px wide`);
       assert.ok(box.scrollWidth <= 375, `${colorScheme}: page scrolls sideways (${box.scrollWidth}px)`);
       assert.deepEqual(await overlaps(page), [], colorScheme);
       assert.equal(await page.locator('[name=model]').isVisible(), false);
       assert.equal(await page.locator('#provider-cloud').isVisible(), true);
+      // The service name shows in full next to the cloud tag.
+      assert.equal(await page.evaluate(() => { const select = document.querySelector('[name=provider]'), probe = document.createElement('span'); probe.style.font = getComputedStyle(select).font; probe.textContent = select.selectedOptions[0].textContent; document.body.append(probe); const fits = probe.getBoundingClientRect().width <= select.clientWidth - parseFloat(getComputedStyle(select).paddingLeft) - parseFloat(getComputedStyle(select).paddingRight); probe.remove(); return fits; }), true, colorScheme + ': the service name is cut off');
       // Every control is at least 40 x 40 px to hit.
       const small = await page.evaluate(() => [...document.querySelectorAll('#open-reader, [name=provider], [name=targetLanguage], #settings-drawer > summary, #manage')]
         .map(element => [element.id || element.name || element.tagName, element.getBoundingClientRect()])
@@ -97,6 +100,8 @@ test('a connected popup without errors stays under 200 px tall at 375 px wide, i
       await page.locator('#settings-drawer > summary').click();
       assert.equal(await page.locator('[name=model]').isVisible(), true);
       assert.deepEqual(await overlaps(page), [], colorScheme + ' with the settings open');
+      const gaps = await page.evaluate(() => ['.drawer-body', '.field-group'].map(selector => parseFloat(getComputedStyle(document.querySelector(selector)).rowGap)));
+      assert.ok(gaps[0] >= 2 * gaps[1], `${colorScheme}: settings gap ${gaps[0]} vs field gap ${gaps[1]}`);
       await page.screenshot({path: join(shotDir, `popup-settings-${colorScheme}.png`), animations: 'disabled'});
     } finally {
       await context.close();

@@ -417,3 +417,48 @@ test('a failed batch keeps the translations already shown and the switch stays o
     assert.equal(await page.evaluate(() => window.__lens.shadow.getElementById('translate').getAttribute('aria-pressed')), 'true', 'the switch stays on');
   } finally { await page.close(); }
 });
+
+test('the reader panel is compact: one-line title, no divider, at most 300 px wide and its controls at most 160 px tall while translating', async () => {
+  for (const colorScheme of ['light', 'dark']) {
+    const page = await openFixture(ARTICLE);
+    try {
+      await page.emulateMedia({colorScheme});
+      await translatePage(page);
+      await page.evaluate(() => { window.__lens.shadow.getElementById('meta').textContent = 'deepseek-flash · 简体中文'; });
+      const box = await page.evaluate(() => {
+        const shadow = window.__lens.shadow, rect = element => element.getBoundingClientRect();
+        const title = shadow.querySelector('header strong');
+        const buttons = [...shadow.querySelectorAll('button')].filter(element => element.getClientRects().length && !element.closest('#selectionActions'))
+          .map(element => [element.id || element.dataset.tab || element.textContent.trim(), rect(element)])
+          .filter(([, r]) => r.width < 40 || r.height < 40).map(([name, r]) => `${name} ${r.width}x${r.height}`);
+        const nav = shadow.querySelector('nav');
+        // The notice under the controls (for example skipped paragraphs) is measured apart.
+        return {panel: rect(shadow.querySelector('.panel')), controlsHeight: rect(shadow.querySelector('main')).bottom - rect(shadow.querySelector('.panel')).top, title: rect(title), lineHeight: parseFloat(getComputedStyle(title).lineHeight),
+          divider: getComputedStyle(nav).borderTopWidth, small: buttons};
+      });
+      assert.ok(box.panel.width <= 300, `${colorScheme}: panel is ${box.panel.width}px wide`);
+      assert.ok(box.controlsHeight <= 160, `${colorScheme}: panel controls are ${box.controlsHeight}px tall`);
+      assert.ok(box.title.height <= box.lineHeight + 1, `${colorScheme}: the title wraps (${box.title.height}px)`);
+      assert.equal(box.divider, '0px', colorScheme);
+      assert.deepEqual(box.small, [], colorScheme);
+      await page.screenshot({animations: 'disabled', path: join(shotDir, `reader-panel-${colorScheme}.png`), clip: {x: box.panel.x - 8, y: box.panel.y - 8, width: box.panel.width + 16, height: box.panel.height + 16}});
+      // Folded with a long model name, the panel is never wider than when it is open.
+      const folded = await page.evaluate(async () => {
+        const shadow = window.__lens.shadow;
+        shadow.getElementById('meta').textContent = 'gpt-4.1-mini-2025-04-14 · Bahasa Indonesia';
+        shadow.getElementById('fold').click();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const rect = shadow.querySelector('.panel').getBoundingClientRect();
+        shadow.getElementById('fold').click();
+        return {width: rect.width, right: rect.right, left: rect.left};
+      });
+      assert.ok(folded.width <= 296 && folded.left >= 0 && folded.right <= 1280, `${colorScheme}: folded panel is ${folded.width}px wide`);
+      // Inside a group, items sit at most half as far apart as the groups themselves.
+      const gaps = await page.evaluate(() => {
+        const shadow = window.__lens.shadow, gap = selector => parseFloat(getComputedStyle(shadow.querySelector(selector)).rowGap) || 0;
+        return {main: gap('main'), controls: gap('.controls'), tab: gap('[role=tabpanel]'), notes: gap('#noteList')};
+      });
+      for (const inner of ['controls', 'tab', 'notes']) assert.ok(gaps.main >= 2 * gaps[inner], `${colorScheme}: ${inner} gap ${gaps[inner]} vs panel gap ${gaps.main}`);
+    } finally { await page.close(); }
+  }
+});
