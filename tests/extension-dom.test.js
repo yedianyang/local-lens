@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
+import fakeIO from './helpers/fake-intersection-observer.cjs';
+import windowClock from './helpers/window-clock.cjs';
+import sourceReads from './helpers/source-reads.cjs';
 
 // Load the content scripts the way reader-entry.js injects them (fix plan, convention 1).
 // captions.js belongs to another work package; it is skipped only while it does not exist yet.
@@ -14,9 +17,11 @@ const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ofAction = (calls, action) => calls.filter(message => message.action === action);
 
-function fixture(html, respond, url = 'https://example.com/article', {storage, captions, withoutCaptions = false, translator, onChanged} = {}) {
+function fixture(html, respond, url = 'https://example.com/article', {storage, captions, withoutCaptions = false, translator, onChanged, beforeInject} = {}) {
   const dom = new JSDOM(html, {url, runScripts: 'outside-only', pretendToBeVisual: true});
   const w = dom.window;
+  // JSDOM has no IntersectionObserver. Every block is in range unless a test says otherwise.
+  const io = fakeIO.install(w);
   const shadows = [];
   let listener;
   const attach = w.Element.prototype.attachShadow;
@@ -30,12 +35,13 @@ function fixture(html, respond, url = 'https://example.com/article', {storage, c
   if (storage) w.chrome.storage = {local: {get: storage}, ...(onChanged ? {onChanged} : {})};
   if (captions) w.LocalLensCaptions = captions;
   if (translator) w.LocalLensPageTranslator = translator;
+  beforeInject?.(w);
   for (const {name, source} of injected) {
     if (withoutCaptions && name === 'captions.js') continue;
     w.eval(source);
   }
   return {
-    dom, w,
+    dom, w, io,
     // The panel is created first; the selection card gets the next shadow root.
     get shadow() { return shadows[0]; },
     get card() { return shadows[1]; },
@@ -43,6 +49,8 @@ function fixture(html, respond, url = 'https://example.com/article', {storage, c
     close() { w.close(); },
   };
 }
+// Sends a reader command to the content script as the extension does.
+const command = (f, name, extra = {}, reply = () => {}) => f.listener({action: 'reader', command: name, pageUrl: f.w.location.href, ...extra}, {id: 'test-lens'}, reply);
 test('DOM translation preserves markup, excludes editable/code/translated content and supports restore',async()=>{
  const calls=[];
  const f=fixture('<p id="ok">Hello <b>world</b></p><p><code>secret code</code></p><p contenteditable="true">draft</p><p translate="no">private</p><input type="password" value="secret"><p data-local-lens-translation>已有译文</p>',async m=>{calls.push(m);return{ok:true,data:{translations:m.texts.map(x=>'译文：'+x)}};});
@@ -91,8 +99,9 @@ test('dynamic paragraphs translate once and changed source receives replacement'
  const f=fixture('<p id="source">First</p>',async m=>{calls++;return{ok:true,data:{translations:m.texts.map(x=>'译 '+x)}};});
  try{
   f.shadow.getElementById('translate').click();await turn();
+  const clock=windowClock.install(f.w);
   f.w.document.querySelector('#source').textContent='Changed';
-  await new Promise(r=>setTimeout(r,550));
+  await clock.advance(1000);
   assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);
   assert.equal(f.w.document.querySelector('[data-local-lens-translation]').textContent,'译 Changed');
   assert.equal(calls,2);
@@ -150,6 +159,8 @@ test('the article button saves the original page once and reports a later update
     return new Promise(resolve => { finish = created => resolve({ok: true, data: {article: {id: 'a', ...message.article}, created}}); });
   });
   t.after(() => f.close());
+  // JSDOM is still loading right after construction; saving waits for the parse to finish (T31).
+  await turn();
   const button = f.shadow.getElementById('saveArticle');
   assert.equal(button?.textContent, '收藏本页');
   button.click();
@@ -214,6 +225,192 @@ test('the article button reports an empty page without sending a save request', 
   assert.equal(button.disabled, false);
 });
 
+// T31: the panel can open before the page is parsed. Saving waits for DOMContentLoaded.
+async function loadingArticle(t) {
+  const calls = [];
+  const f = fixture('<title>Page title</title><p>Original text.</p>', async message => {
+    calls.push(message);
+    return {ok: true, data: {article: {id: 'a', ...message.article}, created: true}};
+  });
+  t.after(() => f.close());
+  // Let JSDOM's own DOMContentLoaded pass, then hold the document in the loading state.
+  await turn();
+  let readyState = 'loading';
+  Object.defineProperty(f.w.document, 'readyState', {configurable: true, get: () => readyState});
+  const extract = f.w.LocalLensDomExtract.extractArticle;
+  let extracted = 0;
+  f.w.LocalLensDomExtract.extractArticle = (...args) => {
+    extracted++;
+    return extract(...args);
+  };
+  return {
+    f, calls,
+    get extracted() { return extracted; },
+    parsed() {
+      readyState = 'interactive';
+      f.w.document.dispatchEvent(new f.w.Event('DOMContentLoaded'));
+    },
+  };
+}
+
+test('saving while the page is still loading waits for DOMContentLoaded before extracting', async t => {
+  const triggers = {
+    button: f => f.shadow.getElementById('saveArticle').click(),
+    command: f => command(f, 'saveArticle'),
+  };
+  for (const [name, trigger] of Object.entries(triggers)) {
+    const page = await loadingArticle(t);
+    const button = page.f.shadow.getElementById('saveArticle');
+    trigger(page.f);
+    await turn();
+    await turn();
+    assert.equal(button.disabled, true, name);
+    assert.equal(page.extracted, 0, name);
+    assert.equal(ofAction(page.calls, 'saveArticle').length, 0, name);
+    page.parsed();
+    await turn();
+    assert.equal(page.extracted, 1, name);
+    assert.equal(ofAction(page.calls, 'saveArticle').length, 1, name);
+    assert.equal(ofAction(page.calls, 'saveArticle')[0].article.content, 'Original text.', name);
+    assert.equal(page.f.shadow.getElementById('status').textContent, '已收藏', name);
+    assert.equal(button.disabled, false, name);
+  }
+});
+
+test('a page change while waiting for DOMContentLoaded cancels the save', async t => {
+  const page = await loadingArticle(t);
+  const button = page.f.shadow.getElementById('saveArticle');
+  button.click();
+  await turn();
+  assert.equal(button.disabled, true);
+  page.f.w.history.pushState({}, '', '/next-article');
+  // pushState fires no event; the reader notices the new address on its 700 ms navigation check.
+  await wait(800);
+  assert.equal(button.disabled, false, 'the wait ends when the page changes, not at DOMContentLoaded');
+  page.parsed();
+  await turn();
+  assert.equal(page.extracted, 0);
+  assert.equal(ofAction(page.calls, 'saveArticle').length, 0);
+  assert.equal(button.disabled, false);
+});
+
+test('a save command right after a page change, before navigation polling, saves the new page', async t => {
+  const page = await loadingArticle(t);
+  const button = page.f.shadow.getElementById('saveArticle');
+  const replies = [];
+  const save = () => command(page.f, 'saveArticle', {}, reply => replies.push(reply));
+  save();
+  await turn();
+  assert.equal(button.disabled, true);
+  page.f.w.history.pushState({}, '', '/next-article');
+  save();
+  assert.deepEqual(replies.map(reply => reply.ok), [true, true]);
+  await turn();
+  await turn();
+  assert.equal(button.disabled, true, 'the old save must not unlock the button while the new page still waits');
+  assert.equal(ofAction(page.calls, 'saveArticle').length, 0);
+  page.parsed();
+  await turn();
+  const saves = ofAction(page.calls, 'saveArticle');
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].article.url, 'https://example.com/next-article');
+  assert.equal(page.f.shadow.getElementById('status').textContent, '已收藏');
+  assert.equal(button.disabled, false);
+});
+
+test('a save still waiting for the service when the page changes leaves the new page save alone', async t => {
+  const calls = [];
+  const pending = [];
+  const f = fixture('<title>Page title</title><p>Original text.</p>', message => {
+    calls.push(message);
+    return new Promise(resolve => pending.push(created => resolve({ok: true, data: {article: {id: 'a', ...message.article}, created}})));
+  });
+  t.after(() => f.close());
+  await turn();
+  const button = f.shadow.getElementById('saveArticle');
+  const save = () => command(f, 'saveArticle');
+  save();
+  await turn();
+  assert.equal(ofAction(calls, 'saveArticle').length, 1);
+  f.w.history.pushState({}, '', '/next-article');
+  save();
+  await turn();
+  const saves = ofAction(calls, 'saveArticle');
+  assert.equal(saves.length, 2, 'the new page saves at once');
+  assert.equal(saves[1].article.url, 'https://example.com/next-article');
+  assert.equal(button.disabled, true);
+  // The old page's answer arrives first. It must not unlock the button or report on the new page.
+  pending[0](true);
+  await turn();
+  assert.equal(button.disabled, true);
+  assert.equal(f.shadow.getElementById('status').textContent, '');
+  pending[1](false);
+  await turn();
+  assert.equal(button.disabled, false);
+  assert.equal(f.shadow.getElementById('status').textContent, '已更新收藏');
+});
+
+test('an old page save that answers after a page change, before navigation polling, shows neither its success nor its error', async t => {
+  for (const answer of [
+    {ok: true, data: {article: {id: 'a'}, created: true}},
+    {ok: false, status: 401, reconnect: true, error: '连接已失效，请重新连接。'},
+  ]) {
+    const pending = [];
+    const f = fixture('<title>Page title</title><p>Original text.</p>', message => new Promise(resolve => {
+      if (message.action === 'saveArticle') pending.push(() => resolve(answer));
+      else resolve({ok: true});
+    }));
+    t.after(() => f.close());
+    await turn();
+    f.shadow.getElementById('saveArticle').click();
+    await turn();
+    assert.equal(pending.length, 1);
+    f.w.history.pushState({}, '', '/next-article');
+    // The answer arrives before the 700 ms navigation check has seen the new address.
+    pending[0]();
+    await turn();
+    await turn();
+    assert.equal(f.shadow.getElementById('status').textContent, '', answer.ok ? 'success' : 'error');
+    assert.equal(f.shadow.getElementById('reconnect').hidden, true, answer.ok ? 'success' : 'error');
+  }
+});
+
+test('the article button on a new page, clicked before navigation polling, saves that page and keeps its status', async t => {
+  // The page is still loading: the save waits past the navigation check, which must not end it.
+  const page = await loadingArticle(t);
+  const button = page.f.shadow.getElementById('saveArticle');
+  page.f.w.history.pushState({}, '', '/next-article');
+  button.click();
+  await turn();
+  assert.equal(button.disabled, true);
+  await wait(800);
+  assert.equal(button.disabled, true, 'the navigation check leaves the save of the new page alone');
+  page.parsed();
+  await turn();
+  const saves = ofAction(page.calls, 'saveArticle');
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].article.url, 'https://example.com/next-article');
+  assert.equal(page.f.shadow.getElementById('status').textContent, '已收藏');
+  assert.equal(button.disabled, false);
+
+  // The page is parsed: the save is done before the navigation check, which must not clear its status.
+  const calls = [];
+  const f = fixture('<title>Page title</title><p>Original text.</p>', async message => {
+    calls.push(message);
+    return {ok: true, data: {article: {id: 'a', ...message.article}, created: true}};
+  });
+  t.after(() => f.close());
+  await turn();
+  f.w.history.pushState({}, '', '/next-article');
+  f.shadow.getElementById('saveArticle').click();
+  await turn();
+  await turn();
+  assert.equal(f.shadow.getElementById('status').textContent, '已收藏');
+  await wait(800);
+  assert.equal(f.shadow.getElementById('status').textContent, '已收藏', 'the navigation check ran when the save started');
+  assert.equal(ofAction(calls, 'saveArticle')[0].article.url, 'https://example.com/next-article');
+});
+
 test('duplicate text is requested once and every matching element gets the translation',async()=>{
  const requests=[];
  const f=fixture(Array.from({length:21},(_,i)=>`<p id="p${i}">Repeated text</p>`).join(''),async m=>{requests.push(m.texts.slice());return{ok:true,data:{translations:m.texts.map(t=>'译 '+t)}};});
@@ -223,17 +420,19 @@ test('duplicate text is requested once and every matching element gets the trans
   for(const id of ['p0','p19','p20'])assert.equal(f.w.document.querySelector('#'+id).querySelector('[data-local-lens-translation]').textContent,'译 Repeated text');
  }finally{f.close();}
 });
+// Every scan reads the source of each block in range, so the count of sourceOf calls shows whether
+// a change caused a scan. The counter goes in before page-translator.js loads and takes sourceOf.
 test('own translation inserts do not rescan but mixed source inserts still translate',async()=>{
- let calls=0,scans=0;
- const f=fixture('<p>First paragraph</p>',async m=>{calls++;return{ok:true,data:{translations:m.texts.map(t=>'译 '+t)}};});
- const query=f.w.document.querySelectorAll.bind(f.w.document);
- f.w.document.querySelectorAll=selector=>{if(selector.startsWith('p,li,'))scans++;return query(selector);};
+ let calls=0,reads;
+ const f=fixture('<p>First paragraph</p>',async m=>{calls++;return{ok:true,data:{translations:m.texts.map(t=>'译 '+t)}};},undefined,{beforeInject:w=>{reads=sourceReads.install(w);}});
  try{
-  f.shadow.getElementById('translate').click();await new Promise(r=>setTimeout(r,520));
-  assert.equal(scans,1);assert.equal(calls,1);
+  f.shadow.getElementById('translate').click();await turn();
+  const read=reads.total();assert.ok(read>0);
+  const clock=windowClock.install(f.w);await clock.advance(1000);
+  assert.equal(reads.total(),read);assert.equal(calls,1);
   const own=f.w.document.createElement('div');own.dataset.localLensTranslation='';
   const original=f.w.document.createElement('p');original.textContent='New original';
-  f.w.document.body.append(own,original);await new Promise(r=>setTimeout(r,520));
+  f.w.document.body.append(own,original);await clock.advance(1000);
   assert.equal(calls,2);assert.equal(original.querySelector('[data-local-lens-translation]').textContent,'译 New original');
  }finally{f.close();}
 });
@@ -241,7 +440,7 @@ test('SPA navigation invalidates an in-flight batch immediately, before navigati
  let resolve;
  const f=fixture('<p>Hello</p>',()=>new Promise(r=>resolve=r));
  try{
-  f.shadow.getElementById('translate').click();
+  f.shadow.getElementById('translate').click();await turn();
   f.w.history.pushState({},'','/different-page');
   resolve({ok:true,data:{translations:['previous page translation']}});await turn();
   assert.equal(f.w.document.querySelector('[data-local-lens-translation]'),null);
@@ -251,9 +450,10 @@ test('mutation debounce while batch is busy schedules a follow-up scan',async()=
  let resolve,calls=0;
  const f=fixture('<p id="source">Before</p>',message=>{calls++;return calls===1?new Promise(r=>resolve=r):Promise.resolve({ok:true,data:{translations:message.texts.map(x=>'译 '+x)}});});
  try{
-  f.shadow.getElementById('translate').click();
+  f.shadow.getElementById('translate').click();await turn();
+  const clock=windowClock.install(f.w);
   f.w.document.querySelector('#source').textContent='During request';
-  await new Promise(r=>setTimeout(r,500));
+  await clock.advance(1000);
   resolve({ok:true,data:{translations:['Old']}});await turn();await turn();
   assert.equal(f.w.document.querySelector('[data-local-lens-translation]')?.textContent,'译 During request');assert.equal(calls,2);
  }finally{f.close();}
@@ -346,9 +546,10 @@ test('delayed translation preserves list and heading-grid child order, live inli
   const document=f.w.document,list=document.querySelector('#list'),grid=document.querySelector('#grid');
   const listChildren=Array.from(list.children),gridChildren=Array.from(grid.children),originalMarkup=[list.outerHTML,grid.outerHTML];
   const link=document.querySelector('#one a'),em=document.querySelector('#two em'),strong=document.querySelector('#copy strong');let clicks=0;link.addEventListener('click',event=>{event.preventDefault();clicks++;});
-  f.shadow.getElementById('translate').click();
+  f.shadow.getElementById('translate').click();await turn();
   assert.deepEqual(Array.from(list.children),listChildren);assert.deepEqual(Array.from(grid.children),gridChildren);
-  resolve({ok:true,data:{translations:answers.slice(0,3)}});await turn();await turn();
+  // The next batch waits for the frame after the first translations are in the page.
+  resolve({ok:true,data:{translations:answers.slice(0,3)}});await turn();await turn();await turn();await turn();
   resolve({ok:true,data:{translations:answers.slice(3)}});await turn();await turn();
   assert.deepEqual(Array.from(list.children),listChildren,'UL children must stay the original LI elements');
   assert.deepEqual(Array.from(grid.children),gridChildren,'grid must keep its original items and nth-child order');
@@ -386,7 +587,8 @@ test('source text extraction ignores attached translations during live inline up
  try{
   f.shadow.getElementById('translate').click();await turn();
   const source=f.w.document.getElementById('source'),link=source.querySelector('a');
-  link.firstChild.nodeValue='the new guide';await new Promise(r=>setTimeout(r,520));
+  const clock=windowClock.install(f.w);
+  link.firstChild.nodeValue='the new guide';await clock.advance(1000);
   assert.equal(calls.length,2);assert.deepEqual(Array.from(calls[1].texts),['Read the new guide.']);
   assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);
   f.shadow.getElementById('translate').click();assert.equal(source.outerHTML,'<p id="source">Read <a href="/guide">the new guide</a>.</p>');assert.equal(source.querySelector('a'),link);
@@ -396,7 +598,7 @@ test('late response cannot add translation once its source becomes an unsafe lay
  let resolve;
  const f=fixture('<p id="source">Normal source</p>',()=>new Promise(r=>resolve=r));
  try{
-  f.shadow.getElementById('translate').click();f.w.document.getElementById('source').style.display='flex';
+  f.shadow.getElementById('translate').click();await turn();f.w.document.getElementById('source').style.display='flex';
   resolve({ok:true,data:{translations:['迟到译文']}});await turn();assert.equal(f.w.document.querySelector('[data-local-lens-translation]'),null);
  }finally{f.close();}
 });
@@ -418,7 +620,8 @@ test('completed translation is removed when its source changes to flex without a
  try{
   const source=f.w.document.getElementById('source'),link=source.querySelector('a');
   f.shadow.getElementById('translate').click();await turn();assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);
-  source.style.display='flex';await new Promise(resolve=>setTimeout(resolve,520));
+  const clock=windowClock.install(f.w);
+  source.style.display='flex';await clock.advance(1000);
   assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,0);assert.equal(source.querySelector('a'),link);assert.equal(calls,1);assert.match(f.shadow.getElementById('status').textContent,/^\d+ 段未翻译$/);
  }finally{f.close();}
 });
@@ -428,34 +631,37 @@ test('ancestor layout class changes invalidate existing translations and safe re
  try{
   const container=f.w.document.getElementById('container');
   f.shadow.getElementById('translate').click();await turn();assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);
-  container.className='cropped';await new Promise(resolve=>setTimeout(resolve,520));assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,0);assert.equal(calls,1);
-  container.className='';await new Promise(resolve=>setTimeout(resolve,520));assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);assert.equal(calls,1);
+  const clock=windowClock.install(f.w);
+  container.className='cropped';await clock.advance(1000);assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,0);assert.equal(calls,1);
+  container.className='';await clock.advance(1000);assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,1);assert.equal(calls,1);
  }finally{f.close();}
 });
 test('own translated span style and class mutations do not trigger another source scan',async()=>{
- let calls=0,scans=0;
- const f=fixture('<p>Keep original text</p>',async message=>{calls++;return{ok:true,data:{translations:message.texts.map(text=>'译 '+text)}};});
- const query=f.w.document.querySelectorAll.bind(f.w.document);f.w.document.querySelectorAll=selector=>{if(selector.startsWith('p,li,'))scans++;return query(selector);};
+ let calls=0,reads;
+ const f=fixture('<p>Keep original text</p>',async message=>{calls++;return{ok:true,data:{translations:message.texts.map(text=>'译 '+text)}};},undefined,{beforeInject:w=>{reads=sourceReads.install(w);}});
  try{
   f.shadow.getElementById('translate').click();await turn();
+  const read=reads.total();assert.ok(read>0);
+  const clock=windowClock.install(f.w);
   const translation=f.w.document.querySelector('[data-local-lens-translation]');translation.className='changed-by-page';translation.style.color='blue';
-  await new Promise(resolve=>setTimeout(resolve,520));assert.equal(scans,1);assert.equal(calls,1);
+  await clock.advance(1000);assert.equal(reads.total(),read);assert.equal(calls,1);
  }finally{f.close();}
 });
 test('continuous unrelated style animation cannot starve source updates or unsafe translation cleanup',async()=>{
- let calls=0,tick=0;
+ let calls=0;
  const f=fixture('<div id="animation"></div><p id="source">Before update</p><p id="unsafe">Layout source</p>',async message=>{calls++;return{ok:true,data:{translations:message.texts.map(text=>'译 '+text)}};});
- let animation;
  try{
   f.shadow.getElementById('translate').click();await turn();
   assert.equal(f.w.document.querySelectorAll('[data-local-lens-translation]').length,2);
-  animation=setInterval(()=>{f.w.document.getElementById('animation').style.transform=`translateX(${++tick}px)`;},25);
+  const clock=windowClock.install(f.w),animation=f.w.document.getElementById('animation');
   f.w.document.getElementById('source').firstChild.nodeValue='After update';f.w.document.getElementById('unsafe').style.display='flex';
-  await new Promise(resolve=>setTimeout(resolve,650));
-  assert.ok(tick>15,'animation is still changing unrelated styles during the bounded wait');
+  // The animation changes a style every 25 ms. Page changes are still scanned once a second.
+  for(let tick=1;tick<40;tick++){animation.style.transform=`translateX(${tick}px)`;await clock.advance(25);}
+  assert.equal(calls,1,'the first change waits for the full second');
+  animation.style.transform='translateX(40px)';await clock.advance(25);
   assert.equal(f.w.document.getElementById('source').querySelector('[data-local-lens-translation]')?.textContent,'译 After update');
   assert.equal(f.w.document.getElementById('unsafe').querySelector('[data-local-lens-translation]'),null);assert.equal(calls,2);
- }finally{clearInterval(animation);f.close();}
+ }finally{f.close();}
 });
 
 // Plan sections 3.1, 3.2, 3.4 and 3.6, plus panel behavior from work package 4.
@@ -472,6 +678,55 @@ function selectText(f, element) {
   f.w.getSelection().addRange(range);
   f.w.document.dispatchEvent(new f.w.Event('selectionchange'));
 }
+
+test('every injected script loads while the page is loading without a body, and paragraphs parsed later are translated', async () => {
+  const f = fixture('', translateAll, undefined, {beforeInject: w => {
+    w.document.body.remove();
+    assert.equal(w.document.readyState, 'loading');
+    assert.equal(w.document.body, null);
+  }});
+  try {
+    const host = f.w.document.getElementById('local-lens');
+    assert.equal(host?.parentNode, f.w.document.documentElement);
+    f.shadow.getElementById('translate').click();
+    await turn();
+    assert.equal(f.shadow.getElementById('translate').getAttribute('aria-pressed'), 'true');
+    const body = f.w.document.createElement('body');
+    body.innerHTML = '<p id="late">Paragraph parsed after the panel opened.</p>';
+    f.w.document.documentElement.append(body);
+    await turn();
+    assert.equal(f.w.document.querySelector('#late [data-local-lens-translation]')?.textContent, '译 Paragraph parsed after the panel opened.');
+  } finally {
+    f.close();
+  }
+});
+
+test('without a root element the reader still starts and listens, and the panel is attached once the root exists', async () => {
+  const f = fixture('', translateAll, undefined, {beforeInject: w => {
+    w.document.documentElement.remove();
+    assert.equal(w.document.documentElement, null);
+  }});
+  try {
+    assert.equal(typeof f.listener, 'function', 'the reader message listener is registered');
+    assert.equal(f.w.document.getElementById('local-lens'), null);
+    const replies = [];
+    command(f, 'open', {}, reply => replies.push(reply));
+    assert.deepEqual(replies.map(reply => reply.ok), [true], 'show() waits for the root instead of throwing');
+    const root = f.w.document.createElement('html');
+    f.w.document.append(root);
+    await turn();
+    const host = f.w.document.getElementById('local-lens');
+    assert.equal(host?.parentNode, root);
+    assert.equal(host.style.display, 'block');
+    // show() takes the same path once the root exists: a removed panel comes back.
+    host.remove();
+    command(f, 'open', {}, reply => replies.push(reply));
+    assert.equal(replies.at(-1).ok, true);
+    assert.equal(f.w.document.getElementById('local-lens')?.parentNode, root);
+  } finally {
+    f.close();
+  }
+});
 
 test('the panel has no pause, restore or refresh-notes buttons, and #translate is a switch', async () => {
   const calls = [];
@@ -526,12 +781,13 @@ test('closing the panel only hides it: translation keeps working and reopening c
   try {
     f.shadow.getElementById('translate').click();
     await turn();
+    const clock = windowClock.install(f.w);
     f.shadow.getElementById('close').click();
     assert.equal(f.w.document.querySelector('#local-lens').style.display, 'none');
     const added = f.w.document.createElement('p');
     added.textContent = 'Added while closed';
     f.w.document.body.append(added);
-    await wait(520);
+    await clock.advance(1000);
     assert.equal(translations(f).length, 2, 'new content is still translated while the panel is hidden');
     assert.equal(added.querySelector('[data-local-lens-translation]')?.textContent, '译 Added while closed');
     f.w.__localLens.show();
@@ -551,8 +807,9 @@ test('a translation removed by the host page is re-inserted from the cache', asy
   try {
     f.shadow.getElementById('translate').click();
     await turn();
+    const clock = windowClock.install(f.w);
     translations(f)[0].remove();
-    await wait(520);
+    await clock.advance(1000);
     assert.equal(f.w.document.querySelector('#source [data-local-lens-translation]')?.textContent, '译 Host page text');
     assert.equal(ofAction(calls, 'translate').length, 1);
   } finally {

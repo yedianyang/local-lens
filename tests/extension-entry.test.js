@@ -106,3 +106,20 @@ test('context-menu snapshot cannot be applied after its source tab navigates bef
  await assert.rejects(f.entry.open(f.chrome,{tabId:7,command:'translateSelection',text:'from old page',expectedUrl:'https://example.com/old'}),/网页已切换，请重新打开。/);
  assert.equal(f.executions.length,0);assert.equal(f.messages.length,0);
 });
+test('both executeScript calls set injectImmediately and keep page checks',async()=>{
+ const f=fixture();let bodyReads=0;
+ // A loading document has no body yet; the probe must not need one.
+ f.context.document={readyState:'loading',get body(){bodyReads++;return null;}};
+ await f.entry.open(f.chrome,{command:'translatePage'});
+ assert.equal(f.executions.length,2);
+ for(const execution of f.executions)assert.equal(execution.injectImmediately,true);
+ assert.deepEqual(Array.from(f.executions[0].target.frameIds),[0]);
+ assert.deepEqual(Array.from(f.executions[0].args),['http://127.0.0.1:47821','https://example.com/article']);
+ assert.deepEqual(Array.from(f.executions[1].target.documentIds),['doc-1']);
+ assert.equal(f.messages[0].options.documentId,'doc-1');
+ assert.equal(bodyReads,0);
+ const moved=fixture();moved.afterInject='https://elsewhere.test/';
+ await assert.rejects(moved.entry.open(moved.chrome,{command:'translatePage'}),/网页已切换，请重新打开。/);
+ assert.equal(moved.executions.every(execution=>execution.injectImmediately===true),true);
+ assert.equal(moved.messages.length,0);
+});

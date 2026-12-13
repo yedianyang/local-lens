@@ -41,14 +41,15 @@
     const assertSamePage=async()=>{
       if((await chromeCall(chrome.tabs.get(id))).url!==pageUrl)throw Error(PAGE_CHANGED);
     };
-    const injected=await chromeCall(chrome.scripting.executeScript({target:{tabId:id,frameIds:[0]},func:probe,args:[base,pageUrl]}));
+    // injectImmediately: a slow synchronous page script must not hold the panel until DOMContentLoaded.
+    const injected=await chromeCall(chrome.scripting.executeScript({target:{tabId:id,frameIds:[0]},func:probe,args:[base,pageUrl],injectImmediately:true}));
     const frame=injected?.find(result=>result.frameId===0||result.frameId===undefined);
     if(frame?.result?.changed)throw Error(PAGE_CHANGED);
     if(frame?.result?.ok!==true)throw Error(OPEN_FAILED);
     if(!frame.documentId)throw Error('无法确认网页文档，请更新 Chrome 后重试。');
     const documentId=frame.documentId;
     await assertSamePage();
-    await chromeCall(chrome.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},files}));
+    await chromeCall(chrome.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},files,injectImmediately:true}));
     await assertSamePage();
     const message={action:'reader',command,pageUrl,...(command==='translateSelection'?{text:options.text}:{})};
     const response=await chromeCall(chrome.tabs.sendMessage(id,message,{documentId}));

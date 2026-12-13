@@ -20,13 +20,15 @@ const INJECTED_FILES = ['core.js', 'dom-extract.js', 'captions.js', 'page-transl
 const injectedFiles = INJECTED_FILES.filter(file => file !== 'captions.js' || existsSync(new URL('extension/' + file, root)));
 
 // Stands in for chrome.runtime: records model requests and returns Chinese text of a similar length.
+// A test may set __lens.reply(text) for other translations, and __lens.atSend(message), which runs
+// when the message is sent, before anything else can change the page.
 const STUB = `(() => {
-  const lens = window.__lens = {sent: [], inflight: 0, shadow: null, shadows: []};
+  const lens = window.__lens = {sent: [], inflight: 0, shadow: null, shadows: [], reply: null, atSend: null};
   const attach = Element.prototype.attachShadow;
   Element.prototype.attachShadow = function(options) { const shadow = attach.call(this, options); if (!lens.shadow) lens.shadow = shadow; lens.shadows.push(shadow); return shadow; };
-  const fake = text => { const unit = '这是用于检查排版的中文译文，'; let out = ''; while (out.length < Math.max(6, Math.round(text.length * 0.55))) out += unit; return out.slice(0, -1) + '。'; };
+  const fake = text => { if (lens.reply) return lens.reply(text); const unit = '这是用于检查排版的中文译文，'; let out = ''; while (out.length < Math.max(6, Math.round(text.length * 0.55))) out += unit; return out.slice(0, -1) + '。'; };
   window.chrome = {storage: {local: {async get() { return {targetLanguage: '简体中文'}; }}}, runtime: {id: 'layout-test', onMessage: {addListener() {}}, connect() { throw new Error('ports are not stubbed'); }, async sendMessage(message) {
-    lens.sent.push(JSON.parse(JSON.stringify(message))); lens.inflight++;
+    lens.sent.push(JSON.parse(JSON.stringify(message))); lens.atSend?.(message); lens.inflight++;
     try {
       await new Promise(resolve => setTimeout(resolve, 30));
       if (message.action === 'translate') return {ok: true, data: {translations: message.texts.map(fake)}};
@@ -89,8 +91,8 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-async function openFixture(html, {width = 1280, height = 900} = {}) {
-  const page = await browser.newPage({viewport: {width, height}});
+async function openFixture(html, {width = 1280, height = 900, using = browser} = {}) {
+  const page = await using.newPage({viewport: {width, height}});
   await page.route('https://lens.test/**', route => route.fulfill({status: 200, contentType: 'text/html; charset=utf-8', body: html}));
   await page.goto('https://lens.test/article');
   await page.evaluate(STUB);
@@ -110,8 +112,32 @@ async function settle(page) {
   throw new Error('translation requests never settled');
 }
 
+// The numbers in the texts of every translate message sent so far, in the order they were sent.
+// pattern finds the number in a text; its first group is the number.
+async function requestedNumbers(page, pattern = / (\d+) /) {
+  return (await page.evaluate(() => window.__lens.sent)).filter(m => m.action === 'translate')
+    .flatMap(m => m.texts).map(text => Number(text.match(pattern)[1]));
+}
+
+// Waits for the next frame and 50 ms after it.
+async function nextFrame(page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 50))));
+}
+
+// The translator works on the screen and the two screens below it. Scrolls down one screen at a
+// time and waits at every stop until the requests are answered, so every block gets its
+// translation. The page grows while translations arrive, so the loop ends only at the bottom.
+// Then it returns to the top.
 async function translatePage(page) {
   await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+  await settle(page);
+  let scrolled = false;
+  while (await page.evaluate(() => { const before = scrollY; scrollBy(0, innerHeight); return scrollY > before; })) {
+    scrolled = true;
+    await settle(page);
+  }
+  if (!scrolled) return;
+  await page.evaluate(() => scrollTo(0, 0));
   await settle(page);
 }
 
@@ -315,19 +341,196 @@ test('translations carry the target language and sit inside their own block', as
   } finally { await page.close(); }
 });
 
-test('paragraphs on screen are translated before paragraphs far away', async () => {
-  const paragraphs = Array.from({length: 80}, (_, i) => `<p id="n${i}">Paragraph number ${i} of a long article that keeps going.</p>`).join('');
+test('only the screen and the two screens below it are translated; the rest waits until the reader scrolls near it', async () => {
+  const paragraphs = Array.from({length: 150}, (_, i) => `<p id="n${i}">Paragraph number ${i} of a long article that keeps going.</p>`).join('');
   const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:24px;font:16px/1.6 system-ui}p{margin:0 0 40px}</style></head><body>${paragraphs}</body></html>`, {width: 1000, height: 600});
   try {
     await page.evaluate(() => document.getElementById('n60').scrollIntoView());
+    // Where each paragraph sits before any translation is inserted.
+    const places = await page.evaluate(() => Array.from(document.querySelectorAll('p'), p => {
+      const {top, bottom} = p.getBoundingClientRect();
+      return bottom <= 0 ? 'above' : top < innerHeight ? 'screen' : top < 3 * innerHeight ? 'below' : 'far';
+    }));
+    for (const place of ['above', 'screen', 'below', 'far']) assert.ok(places.includes(place), `the fixture has paragraphs ${place}`);
     await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
     await page.waitForFunction(() => window.__lens.sent.some(m => m.action === 'translate'));
     const first = (await page.evaluate(() => window.__lens.sent)).find(m => m.action === 'translate');
     assert.ok(first.texts.some(text => text.includes('number 60 ')), 'the first request includes the paragraph on screen');
-    assert.ok(!first.texts.some(text => text.includes('number 0 ')), 'the first request does not start at the top of the page');
     await settle(page);
+    const sent = await requestedNumbers(page, /number (\d+) /);
+    assert.ok(places.every((place, i) => place !== 'screen' || sent.includes(i)), 'every paragraph on the screen is requested');
+    assert.ok(sent.some(i => places[i] === 'below'), 'paragraphs in the two screens below are requested too');
+    assert.deepEqual(sent.filter(i => !['screen', 'below'].includes(places[i])), [], 'nothing above the screen or past the two screens below is requested');
+    // The reader scrolls down to the far end. Its paragraphs are requested once the scroll stops.
+    const far = places.lastIndexOf('far');
+    await page.evaluate(id => document.getElementById(id).scrollIntoView(), 'n' + far);
+    await settle(page);
+    const later = await requestedNumbers(page, /number (\d+) /);
+    assert.ok(later.includes(far), `n${far} is requested after the scroll`);
+    assert.equal(later.filter(i => places[i] === 'above').length, 0, 'the paragraphs above the first screen are still not requested');
   } finally { await page.close(); }
 });
+
+// Places of the requested blocks, taken when each translate message is sent. A block is found by
+// the number in its text; ids are prefix + number. With box, onScreen tells if the block shows
+// inside that scrolling box. Runs in the page.
+function recordPlaces([prefix, box]) {
+  const lens = window.__lens;
+  lens.places = [];
+  lens.atSend = message => {
+    if (message.action !== 'translate') return;
+    const clip = box ? document.querySelector(box).getBoundingClientRect() : null;
+    lens.places.push(message.texts.map(text => {
+      const i = Number(text.match(/ (\d+) /)[1]);
+      const {top, bottom} = document.getElementById(prefix + i).getBoundingClientRect();
+      return {i, top, bottom, onScreen: clip ? Math.min(bottom, clip.bottom) > Math.max(top, clip.top) : null};
+    }));
+  };
+}
+
+test('every batch sent holds only blocks in range at that moment, also when long translations push the rest down', async () => {
+  const paragraphs = Array.from({length: 150}, (_, i) => `<p id="n${i}">Paragraph number ${i} of a long article that keeps going.</p>`).join('');
+  const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:24px;font:16px/1.6 system-ui}p{margin:0 0 40px}</style></head><body>${paragraphs}</body></html>`, {width: 1000, height: 720});
+  try {
+    // Every translation runs over several lines, so each batch pushes the blocks after it far down.
+    await page.evaluate(() => { window.__lens.reply = () => '这是一段很长的译文，用来把后面的段落推到很远的地方。'.repeat(12); });
+    await page.evaluate(recordPlaces, ['n']);
+    await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+    await settle(page);
+    const {places, height} = await page.evaluate(() => ({places: window.__lens.places, height: innerHeight}));
+    assert.ok(places.length >= 2, 'more than one batch was sent');
+    assert.equal(places[0].length, 3, 'the first batch is small');
+    for (const [n, batch] of places.entries()) {
+      for (const {i, top, bottom} of batch) {
+        assert.ok(top < 3 * height && bottom > 0, `batch ${n + 1} sent paragraph ${i} at ${Math.round(top)} px, outside the range that ends at ${3 * height} px`);
+      }
+    }
+  } finally { await page.close(); }
+});
+
+test('a block with text but no width at the edge of the range is not requested; an empty block is translated once its text arrives', async () => {
+  const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;font:16px/24px system-ui}p{margin:0}</style></head><body><p id="empty"></p><p id="top">Paragraph at the top of the page that is translated.</p><div style="height:2136px"></div><p id="flat" style="width:0;white-space:nowrap">Paragraph with text and no width at the end of the range.</p><div style="height:2000px"></div></body></html>`, {width: 1000, height: 720});
+  try {
+    const texts = async () => (await page.evaluate(() => window.__lens.sent)).filter(m => m.action === 'translate').flatMap(m => m.texts);
+    // The range ends 2160 px down in a 720 px window. The block with no width starts right there.
+    assert.equal(await page.evaluate(() => document.getElementById('flat').getBoundingClientRect().top), 2160);
+    await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+    await settle(page);
+    assert.deepEqual(await texts(), ['Paragraph at the top of the page that is translated.'], 'a block with no area in the range is not requested');
+    // The empty block gets its text and with it a box in the range. The browser reports nothing by
+    // itself; the translator asks for a new report.
+    await page.evaluate(() => { document.getElementById('empty').textContent = 'Text that arrived later at the top.'; });
+    await page.waitForFunction(() => document.querySelector('#empty [data-local-lens-translation]'), null, {timeout: 5000});
+    assert.deepEqual((await texts()).slice(1), ['Text that arrived later at the top.']);
+  } finally { await page.close(); }
+});
+
+const PANE_ITEMS = Array.from({length: 60}, (_, i) => `<p id="b${i}">Box paragraph ${i} explains one more idea about reading.</p>`).join('');
+// A 200 px scrolling box in a 720 px window. The box shows four blocks; the range holds the box and
+// two box heights below it.
+const PANE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;font:16px/24px system-ui}#pane{height:200px;overflow:auto;padding:0 16px}#pane p{margin:0;padding:0 0 26px}</style></head><body><div id="pane">${PANE_ITEMS}</div></body></html>`;
+
+for (const start of ['top', 'scrolled']) {
+  test(`inside a scrolling box smaller than the window, a scroll up requests only the blocks that show in the box (box ${start === 'top' ? 'at its top' : 'scrolled before the start'})`, async () => {
+    const shown = () => { const box = document.querySelector('#pane').getBoundingClientRect(); return Array.from(document.querySelectorAll('#pane p'), p => { const {top, bottom} = p.getBoundingClientRect(); return Math.min(bottom, box.bottom) > Math.max(top, box.top); }); };
+    const page = await openFixture(PANE, {width: 1000, height: 720});
+    try {
+      if (start === 'scrolled') {
+        // The box has its own scroll position before the translator starts.
+        await page.evaluate(() => { document.querySelector('#pane').scrollTop = 1500; });
+        await nextFrame(page);
+      }
+      await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+      await settle(page);
+      if (start === 'top') {
+        // Far down first, then back up.
+        await page.evaluate(() => { document.querySelector('#pane').scrollTop = 2400; });
+        await settle(page);
+      }
+      const before = new Set(await requestedNumbers(page));
+      // A jump up to untranslated blocks, so that the box and the two box heights below hold only
+      // blocks that were never requested.
+      const target = await page.evaluate(sent => {
+        const pane = document.querySelector('#pane');
+        const blocks = [...pane.querySelectorAll('p')];
+        // Top of the box content on the screen; a block's place in the content is measured from it.
+        const origin = pane.getBoundingClientRect().top - pane.scrollTop;
+        const place = p => p.getBoundingClientRect().top - origin;
+        const free = blocks.findIndex((p, i) => i > 0 && place(p) < pane.scrollTop
+          && blocks.slice(i, i + 14).every((_, j) => !sent.includes(i + j)));
+        if (free > 0) pane.scrollTop = place(blocks[free]);
+        return free;
+      }, [...before]);
+      assert.ok(target > 0, `${start}: the box has untranslated blocks above`);
+      const visible = await page.evaluate(shown);
+      await page.evaluate(recordPlaces, ['b', '#pane']);
+      await settle(page);
+      const places = (await page.evaluate(() => window.__lens.places)).flat();
+      const later = places.map(place => place.i);
+      assert.ok(later.length > 0, `${start}: the blocks that show in the box are requested`);
+      assert.deepEqual(later.filter(i => !visible[i]), [], `${start}: after the scroll up only blocks that show in the 200 px box are requested`);
+    } finally { await page.close(); }
+  });
+}
+
+// Lines for a scrolling box at the top of a 720 px window. Every block is one 30 px line, so a
+// 120 px box shows four blocks.
+const BORDERED_ITEMS = Array.from({length: 80}, (_, i) => `<p id="c${i}">Bordered box line ${i} about reading.</p>`).join('');
+
+// A jump up in boxes whose content shows in only a part of their outer box: a 120 px box with a
+// 50 px bottom border, which covers the place of the two blocks after the four it shows, the same
+// box scaled from its top left corner to half or twice its size, with the border scaled too, the
+// same box inside a page scaled to half its size, and a box with a 30 px horizontal scrollbar under
+// its content. tops are the screen tops of c33-c35 after the jump; the box shows its content down
+// to the screen y "shows". Headless Chrome hides scrollbars unless it starts without
+// --hide-scrollbars.
+const CLIPPED_BOXES = [
+  {name: 'with a bottom border', css: '#pane{height:120px;overflow:auto;border-bottom:50px solid #ccc}',
+    outer: 170, clientHeight: 120, shows: 120, tops: [90, 120, 150], expected: [30, 31, 32, 33]},
+  {name: 'scaled to half its size', css: '#pane{height:120px;overflow:auto;border-bottom:50px solid #ccc;transform:scale(0.5);transform-origin:0 0}',
+    outer: 85, clientHeight: 120, shows: 60, tops: [45, 60, 75], expected: [30, 31, 32, 33]},
+  {name: 'scaled to twice its size', css: '#pane{height:120px;overflow:auto;border-bottom:50px solid #ccc;transform:scale(2);transform-origin:0 0}',
+    outer: 340, clientHeight: 120, shows: 240, tops: [180, 240, 300], expected: [30, 31, 32, 33]},
+  {name: 'inside a page scaled to half its size', css: 'body{transform:scale(0.5);transform-origin:0 0}#pane{height:120px;overflow:auto;border-bottom:50px solid #ccc}',
+    outer: 85, clientHeight: 120, shows: 60, tops: [45, 60, 75], expected: [30, 31, 32, 33]},
+  {name: 'with a horizontal scrollbar', css: '#pane{height:110px;overflow:auto}#pane::-webkit-scrollbar{height:30px;width:30px;background:#ccc}#pane p{width:1500px}',
+    outer: 110, clientHeight: 80, shows: 80, tops: [90, 120, 150], expected: [30, 31, 32], scrollbars: true},
+];
+
+for (const {name, css, outer, clientHeight, shows, tops, expected, scrollbars} of CLIPPED_BOXES) {
+  test(`after a scroll up, only blocks inside the scrolling area of a box ${name} are requested`, async () => {
+    const using = scrollbars ? await chromium.launch({ignoreDefaultArgs: ['--hide-scrollbars']}) : browser;
+    const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;font:16px/30px system-ui}#pane p{margin:0;white-space:nowrap}${css}</style></head><body><div id="pane">${BORDERED_ITEMS}</div></body></html>`, {width: 1000, height: 720, using});
+    try {
+      // The box is scrolled down before the start, so no translation lands above c30 and every
+      // block up to there keeps its 30 px.
+      await page.evaluate(() => { document.querySelector('#pane').scrollTop = 2000; });
+      await nextFrame(page);
+      await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+      await settle(page);
+      const before = await requestedNumbers(page);
+      // A jump up that puts c30 at the top of the box.
+      const geometry = await page.evaluate(() => {
+        const pane = document.querySelector('#pane');
+        pane.scrollTop = 900;
+        const top = id => document.getElementById(id).getBoundingClientRect().top;
+        const rect = pane.getBoundingClientRect();
+        // The bottom of the scrolling area on the screen. The box may be scaled, so the layout
+        // size is scaled by the size on the screen.
+        const shows = rect.top + (pane.clientTop + pane.clientHeight) * rect.height / pane.offsetHeight;
+        return {outer: rect.bottom, clientHeight: pane.clientHeight, shows, tops: [top('c33'), top('c34'), top('c35')]};
+      });
+      assert.deepEqual(geometry, {outer, clientHeight, shows, tops}, `the box ends at ${outer} px and shows its content down to ${shows} px`);
+      for (let i = 30; i < 46; i++) assert.ok(!before.includes(i), `c${i} was not requested before the scroll up`);
+      await settle(page);
+      const later = (await requestedNumbers(page)).slice(before.length);
+      assert.deepEqual(later, expected,'only the blocks that show in the scrolling area of the box are requested');
+    } finally {
+      await page.close();
+      if (using !== browser) await using.close();
+    }
+  });
+}
 
 test('a #fragment change keeps translations and a new path clears them', async () => {
   const page = await openFixture(ARTICLE);
@@ -415,6 +618,57 @@ test('a failed batch keeps the translations already shown and the switch stays o
     await settle(page);
     assert.equal(await page.evaluate(() => document.querySelectorAll('[data-local-lens-translation]').length), 3, 'the first batch stays on the page');
     assert.equal(await page.evaluate(() => window.__lens.shadow.getElementById('translate').getAttribute('aria-pressed')), 'true', 'the switch stays on');
+  } finally { await page.close(); }
+});
+
+test('retry after a failed batch drops the translation of a block that the page hid in the meantime', async () => {
+  const paragraphs = Array.from({length: 30}, (_, i) => `<p id="f${i}">Paragraph number ${i} of an article that keeps going.</p>`).join('');
+  const page = await openFixture(`<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0;padding:24px;font:16px/1.6 system-ui}p{margin:0 0 16px}</style></head><body>${paragraphs}</body></html>`);
+  try {
+    await page.evaluate(() => {
+      const send = chrome.runtime.sendMessage;
+      let translateCalls = 0;
+      chrome.runtime.sendMessage = async message => {
+        if (message.action === 'translate' && ++translateCalls === 2) throw new Error('模型不可用');
+        return send(message);
+      };
+    });
+    const progress = () => page.evaluate(() => window.__lens.shadow.getElementById('progress').textContent);
+    await page.evaluate(() => window.__lens.shadow.getElementById('translate').click());
+    await page.waitForFunction(() => window.__lens.sent.filter(m => m.action === 'translate').length >= 1);
+    await settle(page);
+    assert.ok(await page.evaluate(() => document.querySelector('#f0 [data-local-lens-translation]')), 'f0 shows its translation before the failure');
+    // The page hides a translated block while the translator waits in the error state.
+    await page.evaluate(() => { document.getElementById('f0').hidden = true; });
+    await page.evaluate(() => window.__lens.shadow.getElementById('retry').click());
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.querySelector('#f0 [data-local-lens-translation]')), null, 'the hidden block shows no translation');
+    assert.equal(await progress(), '29/29', 'the hidden block is not counted');
+  } finally { await page.close(); }
+});
+
+test('resume after a pause drops the translation of the only block when the page hid it during the pause', async () => {
+  const page = await openFixture('<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body><p id="only">The only paragraph of the page.</p></body></html>');
+  try {
+    // The panel has no pause control, so the test drives a translator of its own.
+    const result = await page.evaluate(async () => {
+      const states = [];
+      const translator = LocalLensPageTranslator.create({translate: async texts => texts.map(text => '译 ' + text), onState: state => states.push(state)});
+      const shown = () => Boolean(document.querySelector('#only [data-local-lens-translation]'));
+      const counts = () => [states.at(-1).done, states.at(-1).total];
+      translator.start();
+      for (let i = 0; i < 100 && !shown(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+      const before = {shown: shown(), counts: counts()};
+      translator.pause();
+      document.getElementById('only').hidden = true;
+      translator.start();
+      await new Promise(resolve => setTimeout(resolve, 500));
+      const after = {shown: shown(), counts: counts()};
+      translator.stop();
+      return {before, after};
+    });
+    assert.deepEqual(result.before, {shown: true, counts: [1, 1]});
+    assert.deepEqual(result.after, {shown: false, counts: [0, 0]}, 'the hidden block shows no translation and is not counted');
   } finally { await page.close(); }
 });
 

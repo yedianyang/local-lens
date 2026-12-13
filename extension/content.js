@@ -216,7 +216,22 @@
  </main>
  <div id="notice"><div id="status" role="status"></div><div id="noticeActions"><button id="retry" class="strong" hidden>${TEXT.retry}</button><button id="reconnect" class="strong" hidden>重新连接</button></div></div>
 </section>`;
-  document.documentElement.append(host);
+  // The reader can be injected before the page has a root element. The panel waits for the root,
+  // so setup and the message listener do not depend on it.
+  let rootWatch = null;
+  function mount() {
+    if (host.isConnected) return;
+    const root = document.documentElement;
+    if (root) {
+      rootWatch?.disconnect();
+      rootWatch = null;
+      root.append(host);
+    } else if (!rootWatch) {
+      rootWatch = new MutationObserver(() => mount());
+      rootWatch.observe(document, {childList: true});
+    }
+  }
+  mount();
   const $ = id => shadow.getElementById(id);
   const panel = shadow.querySelector('.panel');
 
@@ -360,19 +375,50 @@
     else translator.stop();
   };
   const saveArticleButton = $('saveArticle');
+  // One save at a time, owned by the page it started on. The panel can open before the page is
+  // parsed, so a save may wait for DOMContentLoaded. A page change ends the old save at once
+  // (endArticleSave() from checkNavigation()): a save asked for on the new page starts right away,
+  // and the old save can no longer touch the button or the status.
+  let articleSave = null;
+  function endArticleSave() {
+    if (!articleSave) return;
+    articleSave.end();
+    articleSave = null;
+    saveArticleButton.disabled = false;
+  }
   const saveArticle = safe(async () => {
-    if (saveArticleButton.disabled) return;
+    // A page change seen only later by polling would clear this save's status or end it.
+    checkNavigation();
+    if (articleSave) return;
+    const save = articleSave = {page: pageKey(), end: () => {}};
+    const current = () => articleSave === save && pageKey() === save.page;
     saveArticleButton.disabled = true;
     try {
+      // Only a page that is still loading waits, so a parsed page extracts at once.
+      if (document.readyState === 'loading') {
+        await new Promise(resolve => {
+          save.end = () => {
+            document.removeEventListener('DOMContentLoaded', save.end);
+            resolve();
+          };
+          document.addEventListener('DOMContentLoaded', save.end);
+        });
+      }
+      if (!current()) return;
       const article = globalThis.LocalLensDomExtract.extractArticle();
       if (!article.content.trim()) {
         say('articleEmpty');
         return;
       }
       const {created} = await rpc({action: 'saveArticle', article});
-      say(created ? 'articleSaved' : 'articleUpdated');
+      if (current()) say(created ? 'articleSaved' : 'articleUpdated');
+    } catch (error) {
+      if (current()) throw error;
     } finally {
-      saveArticleButton.disabled = false;
+      if (articleSave === save) {
+        articleSave = null;
+        saveArticleButton.disabled = false;
+      }
     }
   });
   saveArticleButton.onclick = saveArticle;
@@ -434,7 +480,7 @@
     host.style.setProperty('display', 'none', 'important');
   };
   function show() {
-    if (!host.isConnected) document.documentElement.append(host);
+    mount();
     host.style.setProperty('display', 'block', 'important');
     setFolded(false);
     tab('read');
@@ -645,6 +691,8 @@
     const key = pageKey();
     if (key === lastKey) return;
     lastKey = key;
+    // Only a save of an old page ends. A save already started on this page goes on.
+    if (articleSave && articleSave.page !== key) endArticleSave();
     // Switching video is handled only by captions.js (yt-navigate-finish).
     translator.reset();
     selection.reset();

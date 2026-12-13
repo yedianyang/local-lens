@@ -7,6 +7,8 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const root = path.join(__dirname, '..');
 const {JSDOM} = require(path.join(root, 'node_modules/jsdom'));
+const fakeIO = require('./helpers/fake-intersection-observer.cjs');
+const windowClock = require('./helpers/window-clock.cjs');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 function deferred() {
@@ -16,7 +18,7 @@ function deferred() {
 }
 const extractions = read('tests/extension-dom.test.js');
 const injected = ['core.js','dom-extract.js','captions.js','page-translator.js','content-rpc.js','selection-card.js','content-notes.js','content.js'].map(name => ({name,source:read('extension/'+name)}));
-const fixture = new Function('JSDOM','injected',extractions.slice(extractions.indexOf('function fixture('),extractions.indexOf("test('DOM translation"))+'\nreturn fixture;')(JSDOM,injected);
+const fixture = new Function('JSDOM','injected','fakeIO',extractions.slice(extractions.indexOf('function fixture('),extractions.indexOf("test('DOM translation"))+'\nreturn fixture;')(JSDOM,injected,fakeIO);
 const ok = (texts, value = 'New') => ({ok:true,data:{translations:texts.map(() => value)}});
 const gone = {ok:false,status:401,reconnect:true,error:'连接已失效，请重新连接。'};
 const page = count => Array.from({length:count}, (_, i) => '<p>Paragraph '+i+'</p>').join('');
@@ -147,6 +149,7 @@ test('E3: after the storage event, switching DeepSeek to Ollama cancels all outs
   try {
     await turn();
     click(f,'translate');
+    await turn();
     assert.equal(requests.length,4);
     requests[0].reply.resolve(ok(requests[0].message.texts,'Already shown'));
     await turn();
@@ -165,7 +168,8 @@ test('E3: after the storage event, switching DeepSeek to Ollama cancels all outs
     assert.equal(ollama().length,1);
     assert.equal([...f.w.document.querySelectorAll(translated)].some(node=>node.textContent==='Stale'),false);
     ollama()[0].reply.resolve(ok(ollama()[0].message.texts));
-    await turn();
+    // The next batch waits for the frame after the first translation is in the page.
+    await turn(); await turn(); await turn();
     assert.equal(ollama().length,2);
   } finally {f.close();}
 });
@@ -174,6 +178,7 @@ test('E4: an old language error cannot prevent the new language result', async (
   const w = new JSDOM('<p>Paragraph</p>',{url:'https://example.com/a',runScripts:'outside-only',pretendToBeVisual:true}).window;
   try {
     w.HTMLElement.prototype.getClientRects = () => [{}];
+    fakeIO.install(w);
     for (const file of ['core.js', 'dom-extract.js', 'page-translator.js']) w.eval(read('extension/'+file));
     const states = [], requests = [], old = deferred();
     const translator = w.LocalLensPageTranslator.create({
@@ -185,6 +190,9 @@ test('E4: an old language error cannot prevent the new language result', async (
     });
     translator.setLanguage('English');
     translator.start();
+    // The English batch goes out with the first visibility report.
+    await turn();
+    assert.equal(requests.length,1);
     translator.setLanguage('French');
     assert.equal(requests[0].signal.aborted,true);
     old.reject(Error('Old request failed'));
@@ -196,19 +204,20 @@ test('E4: an old language error cannot prevent the new language result', async (
 });
 
 test('E5: an identical block on a new path cannot receive a cached translation before navigation polling', async () => {
-  let scan, calls=0;
+  let calls=0;
   const f = fixture('<p>Same words</p>',async message=>{calls++;return ok(message.texts,'Previous page');});
   try {
     await turn();
     click(f,'translate');
     await turn();
     assert.equal(f.w.document.querySelector(translated).textContent,'Previous page');
-    f.w.setTimeout=(fn,ms)=>{if(ms===450)scan=fn;return 7;};
+    const clock = windowClock.install(f.w);
     f.w.history.pushState({},'', '/next');
     f.w.document.body.innerHTML='<p>Same words</p>';
     await turn();
-    assert.equal(typeof scan,'function');
-    scan();
+    assert.ok(clock.pending() > 0, 'the page change scheduled a scan');
+    // Past every scan delay, in window time only: navigation polling has not noticed the new path.
+    await clock.advance(1500);
     assert.equal(f.w.document.querySelector(translated),null);
     assert.equal(calls,1);
   } finally {f.close();}
@@ -273,7 +282,7 @@ test('E7a: successful sibling reply leaves the failed batch reconnect action vis
     const reply=deferred(); requests.push({message,reply}); return reply.promise;
   }, undefined, {storage:async()=>({provider:'deepseek'})});
   try {
-    await turn(); click(f,'translate');
+    await turn(); click(f,'translate'); await turn();
     assert.equal(requests.length,2);
     requests[0].reply.resolve(gone);
     requests[1].reply.resolve(ok(requests[1].message.texts));

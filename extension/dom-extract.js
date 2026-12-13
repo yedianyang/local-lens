@@ -4,7 +4,6 @@
 
   const TRANSLATION = '[data-local-lens-translation]';
   const OWN = TRANSLATION + ',#local-lens,#local-lens-card,[data-local-lens-captions]';
-  // Keep "p,li," first: tests count scans by this prefix.
   const BLOCKS = 'p,li,blockquote,h1,h2,h3,h4,h5,h6,figcaption,dt,dd,td,th,caption,summary,div,section,article,aside,header,footer,main';
   // Blocks that need a sentence, not a label, before they count as reading text.
   const GENERIC = new Set(['div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'td', 'th', 'dd']);
@@ -170,5 +169,5 @@
     return {url, title, site, content: content.slice(0, maxContent)};
   }
 
-  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, SKIP, readText, sourceOf, collectReadableBlocks, extractArticle};
+  globalThis.LocalLensDomExtract = {TRANSLATION, OWN, SKIP, BLOCKS, readText, sourceOf, collectReadableBlocks, extractArticle};
 })();
