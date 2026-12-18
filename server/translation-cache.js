@@ -102,6 +102,18 @@ export function createTranslationCache(dataDir, { maxEntries = MAX_ENTRIES, flus
         throw error;
       }
     },
+    // Read-only paging in key order. Hits and inserts reorder the Map, so the cursor is the last key
+    // returned, not a position. Nothing here changes lastUsed, the use order or the file.
+    exportPage({ after = null, limit }) {
+      const keys = [...entries.keys()]
+        .filter(key => after === null || key > after)
+        .sort();
+      const items = keys.slice(0, limit).map(key => {
+        const { text, lastUsed } = entries.get(key);
+        return { key, text, lastUsed };
+      });
+      return { items, next: keys.length > limit ? items.at(-1).key : null };
+    },
     flush,
     close() { flush(); }
   };

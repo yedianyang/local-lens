@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createArticlesStore } from '../server/storage/articles-store.js';
 
 function temporaryDirectory(t) {
@@ -120,4 +121,66 @@ test('removing an article also removes its search matches', t => {
   assert.equal(store.remove('a'), false);
   assert.equal(store.getById('a'), undefined);
   assert.deepEqual(search(store, 'offline'), { articles: [], total: 0, allCount: 0 });
+});
+
+test('onChange fires after upsert and existing remove, not after missing remove', t => {
+  const dir = temporaryDirectory(t);
+  // onChange reads through a second connection, which only sees committed data.
+  const seen = [];
+  let reader;
+  const store = createArticlesStore(dir, {
+    onChange: () => { seen.push(reader.prepare('SELECT title FROM articles WHERE id = ?').get('a')?.title ?? null); }
+  });
+  reader = new DatabaseSync(join(dir, 'articles.db'), { readOnly: true });
+  t.after(() => { reader.close(); store.close(); });
+  assert.deepEqual(seen, []);
+  store.upsert(article());
+  assert.deepEqual(seen, ['Saved article']);
+  store.upsert(article({ title: 'Updated', now: '2026-11-30T00:00:00.000Z' }));
+  assert.deepEqual(seen, ['Saved article', 'Updated']);
+  assert.equal(store.remove('missing'), false);
+  assert.equal(seen.length, 2);
+  assert.equal(store.remove('a'), true);
+  assert.deepEqual(seen, ['Saved article', 'Updated', null]);
+});
+
+test('exportPage paginates by rowid and byte budget and always returns at least one article', t => {
+  const { store } = fixture(t);
+  assert.deepEqual(store.exportPage({ maxBytes: 4 * 1024 * 1024 }), { items: [], next: null });
+
+  const maxBytes = 2000;
+  const ids = ['a', 'b', 'c', 'd'];
+  for (const id of ids) {
+    store.upsert(article({
+      id, url: `https://example.com/${id}`, title: `Title ${id}`,
+      content: id === 'b' ? 'x'.repeat(maxBytes * 2) : `Short ${id}`
+    }));
+  }
+
+  const pages = [];
+  let after = 0;
+  for (let guard = 0; guard < 10; guard++) {
+    const page = store.exportPage({ after, maxBytes });
+    pages.push(page);
+    for (const item of page.items) {
+      assert.equal(typeof item.content, 'string');
+      assert.equal('rowid' in item, false);
+      assert.equal('_rowid' in item, false);
+      assert.deepEqual(Object.keys(item).sort(),
+        ['content', 'createdAt', 'excerpt', 'id', 'site', 'title', 'updatedAt', 'url']);
+    }
+    if (page.next === null) break;
+    assert.ok(Number.isInteger(page.next) && page.next > after);
+    after = page.next;
+  }
+  assert.equal(pages.at(-1).next, null);
+  assert.deepEqual(pages.flatMap(page => page.items.map(item => item.id)), ids);
+  assert.deepEqual(pages.map(page => page.items.map(item => item.id)), [['a'], ['b'], ['c', 'd']]);
+
+  // An oversized article that is also the last one ends the export.
+  const { store: single } = fixture(t);
+  single.upsert(article({ content: 'y'.repeat(maxBytes * 2) }));
+  const only = single.exportPage({ maxBytes });
+  assert.deepEqual(only.items.map(item => item.id), ['a']);
+  assert.equal(only.next, null);
 });

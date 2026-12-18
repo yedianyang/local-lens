@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { prepareDirectory, invalidFile, readJsonFile, writeJsonAtomic } from './storage/fs-atomic.js';
 
-export function createStore(dataDir) {
+export function createStore(dataDir, { onChange } = {}) {
   prepareDirectory(dataDir);
   const read = (name, fallback) => readJsonFile(join(dataDir, name), fallback);
   const write = (name, value) => writeJsonAtomic(join(dataDir, name), value, { pretty: true });
@@ -20,11 +20,12 @@ export function createStore(dataDir) {
   function update(field, value) {
     write('config.json', { ...config, [field]: value });
     config[field] = value;
+    onChange?.();
   }
   return {
     config,
     getNotes: () => notes,
-    setNotes(value) { write('notes.json', value); notes = value; },
+    setNotes(value) { write('notes.json', value); notes = value; onChange?.(); },
     setProviders(value) { update('providers', value); },
     getOAuth: () => structuredClone(config.oauth),
     setOAuth(value) { update('oauth', structuredClone(value)); }

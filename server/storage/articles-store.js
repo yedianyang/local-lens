@@ -48,7 +48,7 @@ function shortSnippet(content, terms, excerpt) {
   return (start ? '…' : '') + content.slice(start, end) + (end < content.length ? '…' : '');
 }
 
-export function createArticlesStore(dataDir) {
+export function createArticlesStore(dataDir, { onChange } = {}) {
   prepareDirectory(dataDir);
   const path = join(dataDir, 'articles.db');
   const file = openSync(path, 'a', 0o600);
@@ -80,6 +80,9 @@ export function createArticlesStore(dataDir) {
     'RETURNING id, url, title, site, content, excerpt, created_at AS createdAt, updated_at AS updatedAt'
   );
   const removeById = db.prepare('DELETE FROM articles WHERE id = ?');
+  const exportRows = db.prepare(
+    'SELECT a.rowid AS _rowid, ' + ARTICLE_COLUMNS + ' FROM articles a WHERE a.rowid > ? ORDER BY a.rowid ASC'
+  );
   const countAll = db.prepare('SELECT count(*) AS count FROM articles');
   const count = () => countAll.get().count;
   let closed = false;
@@ -88,16 +91,19 @@ export function createArticlesStore(dataDir) {
     const normalized = new URL(url);
     normalized.hash = '';
     url = normalized.href;
+    let created;
+    let article;
     db.exec('BEGIN IMMEDIATE');
     try {
-      const created = !findByUrl.get(url);
-      const article = write.get(id, url, title, site, content, excerpt, now, now);
+      created = !findByUrl.get(url);
+      article = write.get(id, url, title, site, content, excerpt, now, now);
       db.exec('COMMIT');
-      return { article: { ...article }, created };
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
+    onChange?.();
+    return { article: { ...article }, created };
   }
 
   function search({ q, limit, offset }) {
@@ -138,6 +144,32 @@ export function createArticlesStore(dataDir) {
     return { articles, total, allCount };
   }
 
+  function remove(id) {
+    const removed = removeById.run(id).changes > 0;
+    if (removed) onChange?.();
+    return removed;
+  }
+
+  // Pages in rowid order. A page stops before the article that would pass maxBytes, but always
+  // holds at least one article, so an oversized article is returned alone instead of blocking the export.
+  function exportPage({ after = 0, maxBytes }) {
+    const items = [];
+    let bytes = 0;
+    let lastRowid = null;
+    let hasMore = false;
+    for (const { _rowid, ...article } of exportRows.iterate(after)) {
+      const itemBytes = Buffer.byteLength(JSON.stringify(article), 'utf8');
+      if (items.length > 0 && bytes + itemBytes > maxBytes) {
+        hasMore = true;
+        break;
+      }
+      items.push(article);
+      bytes += itemBytes;
+      lastRowid = _rowid;
+    }
+    return { items, next: hasMore ? lastRowid : null };
+  }
+
   function getById(id) {
     const article = findById.get(id);
     return article && { ...article };
@@ -149,5 +181,5 @@ export function createArticlesStore(dataDir) {
     closed = true;
   }
 
-  return { upsert, search, getById, remove: id => removeById.run(id).changes > 0, count, close };
+  return { upsert, search, getById, remove, exportPage, count, close };
 }

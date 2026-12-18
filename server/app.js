@@ -1,4 +1,5 @@
 import express from 'express';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +15,15 @@ import { createTranslateService } from './services/translate.js';
 import { createAskService } from './services/ask.js';
 import { createArticlesService } from './services/articles.js';
 import { createNotesService } from './services/notes.js';
+import { createExportService } from './services/export.js';
 import { createConfigRouter } from './routes/config.js';
 import { createLlmRouter } from './routes/llm.js';
 import { createArticlesRouter } from './routes/articles.js';
 import { createNotesRouter } from './routes/notes.js';
 import { createOAuthRouter, createOAuthCallbackHandler } from './routes/oauth.js';
+import { createExportRouter } from './routes/export.js';
+
+const SERVER_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const unavailableOAuth = {
   status: () => ({ connected: false }),
@@ -29,8 +34,12 @@ const unavailableOAuth = {
   complete: () => { throw new ServiceError(409, '请在管理界面登录 ChatGPT。'); }
 };
 
-export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(homedir(), 'Library/Application Support/Local Lens'), fetchImpl = fetch, timeoutMs = 180000, pingIntervalMs = 10000, oauth, oauthFactory, oauthRedirectUri = 'http://127.0.0.1:47821/api/oauth/callback', translationCacheOptions } = {}) {
-  const store = createStore(dataDir);
+export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(homedir(), 'Library/Application Support/Local Lens'), fetchImpl = fetch, timeoutMs = 180000, pingIntervalMs = 10000, oauth, oauthFactory, oauthRedirectUri = 'http://127.0.0.1:47821/api/oauth/callback', translationCacheOptions, exportOptions } = {}) {
+  // In memory only: counts writes of notes, articles, services and sign-in records so an export
+  // can tell that the data changed after its manifest. The translation cache does not count.
+  let dataRevision = 0;
+  const onChange = () => { dataRevision++; };
+  const store = createStore(dataDir, { onChange });
   const translations = createTranslationCache(dataDir, translationCacheOptions);
   oauth = oauth || (oauthFactory ? oauthFactory({ store, fetchImpl, redirectUri: oauthRedirectUri, timeoutMs }) : unavailableOAuth);
 
@@ -39,7 +48,8 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   const translateService = createTranslateService({ gateway, translations });
   const askService = createAskService({ gateway });
   const notesService = createNotesService({ store });
-  const articlesStore = createArticlesStore(dataDir);
+  const articlesStore = createArticlesStore(dataDir, { onChange });
+  const exportService = createExportService({ store, articlesStore, translations, getDataRevision: () => dataRevision, serverVersion: SERVER_VERSION, ...exportOptions });
   const articlesService = createArticlesService({ articlesStore, askService });
   const respond = createResponder({ timeoutMs, pingIntervalMs });
 
@@ -64,6 +74,7 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   app.use('/api', createNotesRouter({ notesService }));
   app.use('/api', createArticlesRouter({ articlesService, respond }));
   app.use('/api', createOAuthRouter({ oauth }));
+  app.use('/api', createExportRouter({ exportService }));
   app.use('/api', express.json({ limit: '256kb', strict: true }), (req, res) => res.status(404).json({ error: '接口不存在。' }));
   app.use(express.static(resolve(fileURLToPath(new URL('../public', import.meta.url))), { dotfiles: 'deny' }));
   app.use((error, req, res, next) => {

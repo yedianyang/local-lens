@@ -190,3 +190,70 @@ test('a reply equal to the source is shown but not cached, so the next request a
   await send();
   assert.equal(calls, 2);
 });
+
+test('exportPage returns entries in key order without mutating lastUsed or LRU order', () => {
+  let clock = 1000;
+  const dir = tempDir();
+  const cache = createTranslationCache(dir, { maxEntries: 6, flushMs: 0, now: () => clock++ });
+  const texts = ['a', 'b', 'c', 'd', 'e', 'f'];
+  for (const text of texts) cache.set(entry('p', 'm', 'zh', text), text.toUpperCase());
+  // A hit moves "a" to the newest end, so "b" is now the least recently used entry.
+  assert.equal(cache.get(entry('p', 'm', 'zh', 'a')), 'A');
+  cache.flush();
+  const writesBefore = cache.writes;
+  // Baseline taken from the file, independent of exportPage.
+  const readSaved = () => JSON.parse(readFileSync(join(dir, 'translations.json'), 'utf8'));
+  const saved = readSaved();
+  const baseline = Object.fromEntries(Object.entries(saved).map(([key, value]) => [key, value.lastUsed]));
+  assert.equal(Object.keys(baseline).length, 6);
+
+  const collect = () => {
+    const items = [];
+    let after = null;
+    for (let guard = 0; guard < 20; guard++) {
+      const page = cache.exportPage({ after, limit: 4 });
+      items.push(...page.items);
+      if (page.next === null) break;
+      assert.equal(page.next, page.items.at(-1).key);
+      after = page.next;
+    }
+    return items;
+  };
+  const first = collect();
+  // Before any other cache call: nothing is waiting to be written and lastUsed matches the file.
+  cache.flush();
+  assert.equal(cache.writes, writesBefore);
+  assert.deepEqual(readSaved(), saved);
+  assert.deepEqual(Object.fromEntries(first.map(item => [item.key, item.lastUsed])), baseline);
+  assert.equal(first.length, 6);
+  for (let i = 1; i < first.length; i++) assert.ok(first[i - 1].key < first[i].key);
+  assert.deepEqual(first.map(item => item.text).sort(), ['A', 'B', 'C', 'D', 'E', 'F']);
+  const clockAfterFirst = clock;
+  assert.deepEqual(collect(), first);
+  assert.equal(clock, clockAfterFirst);
+  assert.equal(cache.writes, writesBefore);
+  assert.deepEqual(cache.exportPage({ limit: 2000 }), { items: first, next: null });
+
+  // Eviction order is unchanged: the next insert drops "b", not "a".
+  cache.set(entry('p', 'm', 'zh', 'g'), 'G');
+  assert.equal(cache.get(entry('p', 'm', 'zh', 'b')), undefined);
+  assert.equal(cache.get(entry('p', 'm', 'zh', 'a')), 'A');
+
+  // Hits and inserts during paging never bring back a key at or before the cursor.
+  const seen = [];
+  let after = null;
+  for (let guard = 0; guard < 20; guard++) {
+    const page = cache.exportPage({ after, limit: 2 });
+    for (const item of page.items) {
+      if (after !== null) assert.ok(item.key > after);
+      assert.equal(seen.includes(item.key), false);
+      seen.push(item.key);
+    }
+    cache.get(entry('p', 'm', 'zh', 'c'));
+    cache.set(entry('p', 'm', 'zh', `new-${guard}`), 'N');
+    if (page.next === null) break;
+    after = page.next;
+  }
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i - 1] < seen[i]);
+  cache.close();
+});

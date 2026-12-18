@@ -1,13 +1,14 @@
 (() => {
   'use strict';
 
-  const { dom, createApi, createToastUndo, createProvidersView, createNotesView, createArticlesView } = globalThis.LocalLensAdmin;
+  const { dom, createApi, createToastUndo, createProvidersView, createNotesView, createArticlesView, createMigrateCard } = globalThis.LocalLensAdmin;
   const { $ } = dom;
   const api = createApi();
   const undo = createToastUndo({ toastEl: $('#toast'), undoMs: 5000, onChange: renderPending });
   const providersView = createProvidersView({ api, undo, dom });
   const notesView = createNotesView({ api, undo, dom });
   const articlesView = createArticlesView({ api, undo, dom });
+  const migrateCard = createMigrateCard({ api, undo, dom });
   const views = { connect: providersView, notes: notesView, articles: articlesView };
   const secondaryTabs = Object.keys(views).filter(id => id !== 'connect');
   let activeTab = 'connect';
@@ -51,6 +52,7 @@
   }
 
   for (const view of Object.values(views)) view.mount();
+  migrateCard.mount();
   undo.bindPageHide();
   for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => showTab(button));
   $('#connection').addEventListener('click', connect);

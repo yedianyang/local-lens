@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { inspect } from 'node:util';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const pageHtml = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -43,8 +44,10 @@ const sampleNotes = () => [
   { id: 'n2', text: '第二条笔记', createdAt: '2026-11-02T00:00:00Z', url: 'https://example.com/b' }
 ];
 
-async function setupDashboard({ notes = sampleNotes(), config = { providers: {}, oauth: { connected: false } }, routes = {}, bootstrap, popup } = {}) {
+async function setupDashboard({ notes = sampleNotes(), config = { providers: {}, oauth: { connected: false } }, routes = {}, bootstrap, popup, clockBase } = {}) {
   const virtualConsole = new VirtualConsole();
+  const logs = [];
+  for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'jsdomError']) virtualConsole.on(method, (...args) => logs.push(args));
   const dom = new JSDOM(pageHtml, { url: 'http://127.0.0.1:47821/', runScripts: 'outside-only', virtualConsole });
   const w = dom.window;
   const server = { notes, config };
@@ -55,6 +58,8 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
   const timers = new Map();
   w.setTimeout = (fn, ms = 0) => { const id = nextId++; timers.set(id, { fn, due: now + ms }); return id; };
   w.clearTimeout = id => { timers.delete(id); };
+  // Optional: Date.now() inside the page follows the same manual clock as its timers.
+  if (clockBase !== undefined) w.Date.now = () => clockBase + now;
   async function advance(ms) {
     const end = now + ms;
     for (;;) {
@@ -108,6 +113,7 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
   w.Blob = class { constructor(parts) { blobs.push(parts.join('')); } };
   w.URL.createObjectURL = () => 'blob:local-lens';
   w.URL.revokeObjectURL = () => {};
+  const baseGlobals = new Set(Object.getOwnPropertyNames(w));
   const done = startDashboard(dom);
   if (!bootstrap) await done;
   await settle();
@@ -117,7 +123,7 @@ async function setupDashboard({ notes = sampleNotes(), config = { providers: {},
     .find(article => article.querySelector('p').textContent === text)
     .querySelector('.note-meta button');
   const count = (method, path) => requests.filter(r => r.method === method && r.path === path).length;
-  return { dom, w, $, server, requests, advance, opened, blobs, noteTexts, deleteButton, count };
+  return { dom, w, $, server, requests, advance, opened, blobs, noteTexts, deleteButton, count, logs, baseGlobals, clock: () => clockBase + now };
 }
 
 test('deleting a note hides it at once and sends DELETE only after the 5 second undo window', async () => {
@@ -832,4 +838,216 @@ test('coming back reads notes again only while the notes tab is open', async () 
   assert.equal(h.count('GET', '/api/notes'), opened + 1);
   assert.deepEqual(h.noteTexts(), ['第一条笔记', '第二条笔记', '扩展新存的']);
   h.dom.window.close();
+});
+
+const MIGRATION_CODE = 'f'.repeat(64);
+const MIGRATION_START = Date.UTC(2026, 11, 16, 8, 0, 0);
+const migrateCardSource = await readFile(new URL('../public/lib/migrate-card.js', import.meta.url), 'utf8').catch(() => '');
+const reply = (data, ok = true) => ({ ok, json: async () => data });
+// The bootstrap token and the migration code are the same value, as on the real server.
+// open(h) answers POST /api/export/open; by default the window ends 10 minutes after the page clock.
+async function setupMigration(open = h => reply({ ok: true, code: MIGRATION_CODE, expiresAt: new Date(h.clock() + 600000).toISOString() })) {
+  const ref = {};
+  const h = await setupDashboard({
+    clockBase: MIGRATION_START,
+    bootstrap: () => reply({ token: MIGRATION_CODE }),
+    routes: { 'POST /api/export/open': options => open(ref.h, options) }
+  });
+  ref.h = h;
+  await h.w.__localLensAdminReady;
+  await settle();
+  return h;
+}
+function setClipboard(w, clipboard) {
+  Object.defineProperty(w.navigator, 'clipboard', { value: clipboard, configurable: true });
+}
+function closedState(h) {
+  return { result: h.$('#migrate-result').hidden, code: h.$('#migrate-code').value, copy: h.$('#migrate-copy').disabled };
+}
+// Every place in the page where the code could show up without being drawn on screen.
+function codeLeaks(h) {
+  const found = [];
+  const doc = h.w.document;
+  if (doc.documentElement.outerHTML.includes(MIGRATION_CODE)) found.push('html');
+  for (const input of doc.querySelectorAll('input, textarea, select')) {
+    if (String(input.value).includes(MIGRATION_CODE)) found.push(`value of #${input.id || input.name}`);
+  }
+  for (const el of doc.querySelectorAll('*')) {
+    for (const attr of el.attributes) if (attr.value.includes(MIGRATION_CODE)) found.push(`${el.tagName}[${attr.name}]`);
+  }
+  if (doc.body.textContent.includes(MIGRATION_CODE)) found.push('text');
+  if (h.logs.some(args => args.some(arg => (typeof arg === 'string' ? arg : inspect(arg, { depth: null })).includes(MIGRATION_CODE)))) found.push('console');
+  const seen = new Set();
+  const walk = (value, path, depth) => {
+    if (typeof value === 'string') { if (value.includes(MIGRATION_CODE)) found.push(path); return; }
+    if (!value || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value) || depth > 4) return;
+    seen.add(value);
+    for (const key of Object.getOwnPropertyNames(value)) {
+      let child;
+      try { child = value[key]; } catch { continue; }
+      walk(child, `${path}.${key}`, depth + 1);
+    }
+  };
+  for (const key of Object.getOwnPropertyNames(h.w)) if (!h.baseGlobals.has(key)) walk(h.w[key], `window.${key}`, 0);
+  return found;
+}
+
+test('migration card stays closed until clicked and reveals code after POST /api/export/open', async () => {
+  const h = await setupMigration();
+  assert.equal(h.$('#migrate-card').classList.contains('provider'), false);
+  assert.equal(h.$('#migrate-title').textContent, '迁移到新扩展');
+  assert.equal(h.$('#migrate-open').textContent, '迁移到新扩展');
+  assert.equal(h.count('POST', '/api/export/open'), 0);
+  assert.equal(h.$('#migrate-result').hidden, true);
+  assert.ok(h.baseGlobals.size > 0 && Object.getOwnPropertyNames(h.w).some(key => !h.baseGlobals.has(key)), 'the page adds globals to check');
+  assert.deepEqual(codeLeaks(h), []);
+  h.$('#migrate-open').click();
+  await settle();
+  const sent = h.requests.filter(r => r.method === 'POST' && r.path === '/api/export/open');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body, '{}');
+  assert.equal(h.$('#migrate-result').hidden, false);
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE);
+  assert.equal(h.$('#migrate-code').readOnly, true);
+  assert.match(h.$('#migrate-status').textContent, /10 分钟/);
+  assert.match(h.$('#migrate-status').textContent, /完成一次导出后/);
+  // The same scan sees the code once it is meant to be there.
+  assert.deepEqual(codeLeaks(h), ['value of #migrate-code']);
+  h.dom.window.close();
+});
+
+test('migration card never writes HTML from a string', () => {
+  assert.ok(migrateCardSource, 'public/lib/migrate-card.js exists');
+  assert.doesNotMatch(migrateCardSource, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+});
+
+test('migration card copies the code and falls back to selection if clipboard fails', async () => {
+  const h = await setupMigration();
+  const written = [];
+  setClipboard(h.w, { writeText: async text => { written.push(text); } });
+  h.$('#migrate-open').click();
+  await settle();
+  h.$('#migrate-copy').click();
+  await settle();
+  assert.deepEqual(written, [MIGRATION_CODE]);
+  assert.match(h.$('#toast').textContent, /已复制/);
+  const code = h.$('#migrate-code');
+  for (const clipboard of [{ writeText: async () => { throw new Error('denied'); } }, undefined]) {
+    setClipboard(h.w, clipboard);
+    h.w.document.body.focus();
+    code.setSelectionRange(0, 0);
+    h.$('#migrate-copy').click();
+    await settle();
+    assert.equal(h.w.document.activeElement, code);
+    assert.equal(code.selectionStart, 0);
+    assert.equal(code.selectionEnd, MIGRATION_CODE.length);
+    assert.match(h.$('#toast').textContent, /手动复制/);
+  }
+  h.dom.window.close();
+});
+
+test('migration card clears the code exactly when expiresAt from the server is reached', async () => {
+  const h = await setupMigration(h => reply({ ok: true, code: MIGRATION_CODE, expiresAt: new Date(h.clock() + 90000).toISOString() }));
+  h.$('#migrate-open').click();
+  await settle();
+  await h.advance(89999);
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE);
+  await h.advance(1);
+  assert.deepEqual(closedState(h), { result: false, code: '', copy: true });
+  assert.match(h.$('#migrate-status').textContent, /迁移窗口已关闭/);
+  const written = [];
+  setClipboard(h.w, { writeText: async text => { written.push(text); } });
+  h.$('#migrate-copy').click();
+  await settle();
+  assert.deepEqual(written, []);
+  h.dom.window.close();
+});
+
+test('migration card falls back to 10 minutes when expiresAt is not a date', async () => {
+  const h = await setupMigration(() => reply({ ok: true, code: MIGRATION_CODE, expiresAt: 'not a date' }));
+  h.$('#migrate-open').click();
+  await settle();
+  await h.advance(599999);
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE);
+  await h.advance(1);
+  assert.equal(h.$('#migrate-code').value, '');
+  assert.match(h.$('#migrate-status').textContent, /迁移窗口已关闭/);
+  h.dom.window.close();
+});
+
+test('migration card does not show a code whose window has already ended', async () => {
+  const h = await setupMigration(h => reply({ ok: true, code: MIGRATION_CODE, expiresAt: new Date(h.clock() - 1000).toISOString() }));
+  h.$('#migrate-open').click();
+  await settle();
+  assert.deepEqual(closedState(h), { result: false, code: '', copy: true });
+  assert.match(h.$('#migrate-status').textContent, /迁移窗口已关闭/);
+  assert.deepEqual(codeLeaks(h), []);
+  h.dom.window.close();
+});
+
+test('migration card restarts the 10 minutes on another click', async () => {
+  const h = await setupMigration();
+  h.$('#migrate-open').click();
+  await settle();
+  await h.advance(5 * 60000);
+  h.$('#migrate-open').click();
+  await settle();
+  assert.equal(h.count('POST', '/api/export/open'), 2);
+  await h.advance(6 * 60000);
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE, 'the first timer was cancelled');
+  assert.doesNotMatch(h.$('#migrate-status').textContent, /已关闭/);
+  await h.advance(4 * 60000 - 1);
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE);
+  await h.advance(1);
+  assert.equal(h.$('#migrate-code').value, '');
+  h.dom.window.close();
+});
+
+test('migration card surfaces server errors via toast without revealing the code area', async () => {
+  const h = await setupMigration(() => reply({ error: '只有旧管理页可以开启迁移' }, false));
+  h.$('#migrate-open').click();
+  await settle();
+  assert.equal(h.count('POST', '/api/export/open'), 1);
+  assert.deepEqual(closedState(h), { result: true, code: '', copy: true });
+  assert.equal(h.$('#toast').hidden, false);
+  assert.equal(h.$('#toast').textContent, '只有旧管理页可以开启迁移');
+  assert.equal(h.$('#migrate-open').disabled, false);
+  h.dom.window.close();
+});
+
+test('a failed second open removes the code from the first one', async () => {
+  let fail = false;
+  const h = await setupMigration(h => fail
+    ? reply({ error: '只有旧管理页可以开启迁移' }, false)
+    : reply({ ok: true, code: MIGRATION_CODE, expiresAt: new Date(h.clock() + 600000).toISOString() }));
+  h.$('#migrate-open').click();
+  await settle();
+  assert.equal(h.$('#migrate-code').value, MIGRATION_CODE);
+  fail = true;
+  h.$('#migrate-open').click();
+  await settle();
+  assert.deepEqual(closedState(h), { result: true, code: '', copy: true });
+  assert.equal(h.$('#toast').textContent, '只有旧管理页可以开启迁移');
+  assert.deepEqual(codeLeaks(h).filter(where => where !== 'console'), []);
+  // The first window's timer must not fire later on a hidden card.
+  await h.advance(600000);
+  assert.equal(h.$('#migrate-result').hidden, true);
+  h.dom.window.close();
+});
+
+test('migration card explains in Chinese when the server cannot be reached or answers with no JSON', async () => {
+  const cases = [
+    { open: () => { throw new TypeError('Failed to fetch'); }, message: /无法连接本地服务/ },
+    { open: () => ({ ok: true, json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0: <html>secret</html>'); } }), message: /本地服务返回了无效的回答/ }
+  ];
+  for (const { open, message } of cases) {
+    const h = await setupMigration(open);
+    h.$('#migrate-open').click();
+    await settle();
+    const text = h.$('#toast').textContent;
+    assert.match(text, message);
+    assert.doesNotMatch(text, /Failed to fetch|Unexpected token|JSON|secret|[A-Za-z]{4,}/);
+    assert.deepEqual(closedState(h), { result: true, code: '', copy: true });
+    h.dom.window.close();
+  }
 });

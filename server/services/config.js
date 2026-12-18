@@ -10,6 +10,14 @@ function apiKeyInput(value) {
   return apiKey;
 }
 
+// Returns the origin of an Ollama address this machine may use, or null when it is not allowed.
+export function ollamaOrigin(value) {
+  if (!string(value, 200)) return null;
+  let url; try { url = new URL(value); } catch { return null; }
+  if (!isLocalUrl(url) || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
+  return url.origin;
+}
+
 export function createConfigService({ store, oauth, gateway, translations }) {
   async function getView() {
     // Read the config once: the address, the probe and the cards all describe the same state.
@@ -38,10 +46,9 @@ export function createConfigService({ store, oauth, gateway, translations }) {
   function providerUpdate(id, settings) {
     if (id === 'ollama') {
       keys(settings, ['baseUrl']);
-      validate(string(settings.baseUrl, 200));
-      let url; try { url = new URL(settings.baseUrl); } catch { validate(false); }
-      validate(isLocalUrl(url) && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/');
-      return { baseUrl: url.origin };
+      const baseUrl = ollamaOrigin(settings.baseUrl);
+      validate(baseUrl);
+      return { baseUrl };
     }
     if (!isCustomId(id)) {
       keys(settings, ['apiKey']);

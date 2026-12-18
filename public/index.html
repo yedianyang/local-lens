@@ -31,6 +31,19 @@
       <span class="cache-label">译文 <span id="cache-count">0</span></span>
       <button id="cache-clear" class="danger-text" type="button">清空译文</button>
     </div>
+    <section id="migrate-card" class="migrate-card" aria-labelledby="migrate-title">
+      <div class="migrate-head">
+        <h2 id="migrate-title">迁移到新扩展</h2>
+        <button id="migrate-open" class="secondary" type="button">迁移到新扩展</button>
+      </div>
+      <div id="migrate-result" hidden>
+        <div class="migrate-code-row">
+          <input id="migrate-code" readonly aria-label="迁移码" autocomplete="off" spellcheck="false">
+          <button id="migrate-copy" class="secondary" type="button" disabled>复制迁移码</button>
+        </div>
+        <p id="migrate-status" class="migrate-status" aria-live="polite"></p>
+      </div>
+    </section>
   </section>
   <section id="notes" class="tab" hidden>
     <h1 class="sr-only">笔记</h1>
@@ -54,6 +67,7 @@
 <script src="/lib/providers-view.js"></script>
 <script src="/lib/notes-view.js"></script>
 <script src="/lib/articles-view.js"></script>
+<script src="/lib/migrate-card.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

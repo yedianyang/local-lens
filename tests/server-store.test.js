@@ -180,3 +180,26 @@ test('an existing data directory with an inherited write ACL is refused', { skip
   chmodSync(dataDir, 0o700);
   assert.throws(() => createStore(dataDir), /ACL/);
 });
+
+test('onChange fires only after notes, providers or oauth writes succeed', t => {
+  const dataDir = tempDir();
+  let changes = 0;
+  const store = createStore(dataDir, { onChange: () => { changes++; } });
+  assert.equal(changes, 0);
+  createStore(dataDir, { onChange: () => { changes++; } });
+  assert.equal(changes, 0);
+
+  store.setNotes([{ id: 'n1', text: 'note' }]);
+  assert.equal(changes, 1);
+  store.setProviders({ openai: { apiKey: 'k' } });
+  assert.equal(changes, 2);
+  store.setOAuth({ client_id: 'c' });
+  assert.equal(changes, 3);
+
+  chmodSync(dataDir, 0o500);
+  t.after(() => chmodSync(dataDir, 0o700));
+  assert.throws(() => store.setNotes([]));
+  assert.throws(() => store.setProviders({}));
+  assert.throws(() => store.setOAuth(null));
+  assert.equal(changes, 3);
+});
