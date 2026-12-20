@@ -907,12 +907,13 @@ test('17. an old translation cursor keeps working after eviction and after clear
   assert.deepEqual((await f.ext('/api/export/complete', { exportId })).body, { ok: true });
 });
 
-test('pairing page files are removed while admin page and bootstrap remain available', async t => {
+test('pairing page, admin page with migrate card and bootstrap are all served', async t => {
   const f = await fixture(t);
+  // A first install pairs through this page, so it stays next to the migrate card.
   for (const path of ['/connect.html', '/connect.js']) {
     const response = await fetch(f.base + path);
     await response.body?.cancel();
-    assert.equal(response.status, 404, path);
+    assert.equal(response.status, 200, path);
   }
   const page = await fetch(f.base + '/');
   assert.equal(page.status, 200);
@@ -922,12 +923,12 @@ test('pairing page files are removed while admin page and bootstrap remain avail
   assert.equal(typeof (await bootstrap.json()).token, 'string');
 });
 
-test('export manifest reports serverVersion 0.3.2 while extension manifest stays 0.3.1', async t => {
+test('export manifest reports serverVersion 0.3.3 while extension manifest stays 0.3.1', async t => {
   const f = await fixture(t);
   const readVersion = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')).version;
   await f.open();
-  assert.equal((await f.manifest()).serverVersion, '0.3.2');
-  assert.equal(readVersion('../package.json'), '0.3.2');
+  assert.equal((await f.manifest()).serverVersion, '0.3.3');
+  assert.equal(readVersion('../package.json'), '0.3.3');
   assert.equal(readVersion('../extension/manifest.json'), '0.3.1');
 });
 
