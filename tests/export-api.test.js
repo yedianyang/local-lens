@@ -92,6 +92,9 @@ async function fixture(t, { seed, translationCacheOptions = {}, exportOptions = 
   await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`;
   const { token } = await (await fetch(base + '/api/bootstrap')).json();
+  // The migrate code of the latest opening, and every code handed out so far.
+  let code;
+  const codes = [];
 
   // Every /api/export response must carry Cache-Control: no-store, whatever its status.
   async function call(path, { origin, body, raw, auth = `Bearer ${token}`, headers = {}, method = 'POST' } = {}) {
@@ -114,12 +117,16 @@ async function fixture(t, { seed, translationCacheOptions = {}, exportOptions = 
       assert.equal(unexpected.length, unexpectedBefore, `${path} called an upstream or OAuth`);
       // Only a successful settings answer may carry keys, and only open may carry the pairing token.
       const mayCarry = response.status === 200 && (path === '/api/export/settings' || path === '/api/export/open');
-      if (!mayCarry) assertNoSecretValues(text, [token], `${path} ${response.status}`);
+      if (!mayCarry) assertNoSecretValues(text, [token, ...codes], `${path} ${response.status}`);
+      if (path === '/api/export/open' && response.status === 200) {
+        code = JSON.parse(text).code;
+        codes.push(code);
+      }
     }
     return { status: response.status, text, body: text ? JSON.parse(text) : undefined };
   }
   const open = (headers = { 'sec-fetch-site': 'same-origin' }) => call('/api/export/open', { origin: base, headers });
-  const ext = (path, body, origin = EXT_A, headers = {}) => call(path, { origin, body, headers });
+  const ext = (path, body, origin = EXT_A, headers = {}) => call(path, { origin, body, headers, auth: `Bearer ${code}` });
   const api = (method, path, body) => call(path, { method, body });
 
   async function manifest(origin = EXT_A, headers = {}) {
@@ -157,7 +164,7 @@ async function fixture(t, { seed, translationCacheOptions = {}, exportOptions = 
   }
 
   return {
-    base, token, dataDir, app, call, open, ext, api, manifest, fullExport, translateCalls, stop,
+    base, token, get code() { return code; }, codes, dataDir, app, call, open, ext, api, manifest, fullExport, translateCalls, stop,
     advance: ms => { clock += ms; },
     // Resolves at the next read of the export clock.
     nextClockRead: () => new Promise(resolve => { onNow = () => { onNow = null; resolve(); }; }),
@@ -174,16 +181,31 @@ async function assertClosed(f, origin = EXT_A) {
   assert.equal('changed' in response.body, false);
 }
 
-test('1. open and export routes need the token, and only the local admin page can open the window (A13, A22)', async t => {
+test('1. open needs the pairing token, export reads need the migrate code, and only the local admin page can open the window (A13, A22)', async t => {
   const f = await fixture(t);
-  const paths = ['/api/export/open', ...EXPORT_PATHS];
   for (const auth of [null, 'Bearer wrong-token', `Bearer ${f.token}x`]) {
-    for (const path of paths) {
-      const origin = path === '/api/export/open' ? f.base : EXT_A;
-      const response = await f.call(path, { origin, auth, body: {}, headers: { 'sec-fetch-site': 'same-origin' } });
+    const response = await f.call('/api/export/open', { origin: f.base, auth, body: {}, headers: { 'sec-fetch-site': 'same-origin' } });
+    assert.equal(response.status, 401, `open ${auth}`);
+  }
+  await assertClosed(f);
+
+  // With the window open, the export reads refuse the pairing token and anything but this opening's code.
+  await f.open();
+  const opened = f.code;
+  for (const auth of [null, 'Bearer wrong-token', `Bearer ${f.token}`, `Bearer ${opened}x`, `bearer ${opened}`, 'Bearer null', 'Bearer undefined']) {
+    for (const path of EXPORT_PATHS) {
+      const response = await f.call(path, { origin: EXT_A, auth, body: {} });
       assert.equal(response.status, 401, `${path} ${auth}`);
     }
   }
+  // A refused read binds nothing: the window still serves the code holder from any extension.
+  assert.equal((await f.ext('/api/export/manifest', undefined, EXT_B)).status, 200);
+  await f.open();
+  assert.notEqual(f.code, opened);
+  assert.equal((await f.call('/api/export/manifest', { origin: EXT_A, auth: `Bearer ${opened}` })).status, 401, 'old code after a new click');
+  const { exportId: current } = await f.manifest();
+  assert.deepEqual((await f.ext('/api/export/complete', { exportId: current })).body, { ok: true });
+  await assertClosed(f);
 
   // These carry the valid token, so a 403 comes from the origin checks and not from the token check.
   const rejected = [
@@ -207,9 +229,13 @@ test('1. open and export routes need the token, and only the local admin page ca
   await assertClosed(f);
 
   // No body and no Content-Type: open and manifest both work.
-  const opened = await f.open();
-  assert.equal(opened.status, 200);
-  assert.deepEqual(opened.body, { ok: true, code: f.token, expiresAt: new Date(START + WINDOW_MS).toISOString() });
+  const fresh = await f.open();
+  assert.equal(fresh.status, 200);
+  assert.deepEqual(Object.keys(fresh.body), ['ok', 'code', 'expiresAt']);
+  assert.equal(fresh.body.ok, true);
+  assert.match(fresh.body.code, /^[0-9a-f]{64}$/);
+  assert.notEqual(fresh.body.code, f.token);
+  assert.equal(fresh.body.expiresAt, new Date(START + WINDOW_MS).toISOString());
   assert.equal((await f.ext('/api/export/manifest')).status, 200);
   // The same-origin page may also send a JSON body of {} and omit Sec-Fetch-Site.
   assert.equal((await f.call('/api/export/open', { origin: f.base, body: {} })).status, 200);
@@ -849,8 +875,8 @@ test('15. window and bound-origin checks run before JSON parsing', async t => {
     }
   }
   // The bound extension still gets the parser's answers.
-  assert.equal((await f.call('/api/export/settings', { origin: EXT_A, raw: '{not json' })).status, 400);
-  assert.equal((await f.call('/api/export/settings', { origin: EXT_A, raw: big })).status, 413);
+  assert.equal((await f.call('/api/export/settings', { origin: EXT_A, raw: '{not json', auth: `Bearer ${f.code}` })).status, 400);
+  assert.equal((await f.call('/api/export/settings', { origin: EXT_A, raw: big, auth: `Bearer ${f.code}` })).status, 413);
   assert.deepEqual((await f.ext('/api/export/complete', { exportId })).body, { ok: true });
 });
 
@@ -907,12 +933,13 @@ test('17. an old translation cursor keeps working after eviction and after clear
   assert.deepEqual((await f.ext('/api/export/complete', { exportId })).body, { ok: true });
 });
 
-test('pairing page files are removed while admin page and bootstrap remain available', async t => {
+test('pairing page, admin page with migrate card and bootstrap are all served', async t => {
   const f = await fixture(t);
+  // A first install pairs through this page, so it stays next to the migrate card.
   for (const path of ['/connect.html', '/connect.js']) {
     const response = await fetch(f.base + path);
     await response.body?.cancel();
-    assert.equal(response.status, 404, path);
+    assert.equal(response.status, 200, path);
   }
   const page = await fetch(f.base + '/');
   assert.equal(page.status, 200);
@@ -922,12 +949,12 @@ test('pairing page files are removed while admin page and bootstrap remain avail
   assert.equal(typeof (await bootstrap.json()).token, 'string');
 });
 
-test('export manifest reports serverVersion 0.3.2 while extension manifest stays 0.3.1', async t => {
+test('export manifest reports serverVersion 0.3.3 while extension manifest stays 0.3.1', async t => {
   const f = await fixture(t);
   const readVersion = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')).version;
   await f.open();
-  assert.equal((await f.manifest()).serverVersion, '0.3.2');
-  assert.equal(readVersion('../package.json'), '0.3.2');
+  assert.equal((await f.manifest()).serverVersion, '0.3.3');
+  assert.equal(readVersion('../package.json'), '0.3.3');
   assert.equal(readVersion('../extension/manifest.json'), '0.3.1');
 });
 
@@ -962,12 +989,13 @@ function slowPost(base, path, headers, first, restLength) {
 
 test('18. a request admitted before the window is reopened is answered as closed, and cannot bind or read', async t => {
   const f = await fixture(t, { seed: seedFullConfig });
-  const headers = { authorization: `Bearer ${f.token}`, origin: EXT_A };
+  // The code of the opening the slow request starts in.
+  const headers = () => ({ authorization: `Bearer ${f.code}`, origin: EXT_A });
 
   await f.open();
   // admit reads the export clock; once it has, the request is admitted and waits for its body.
   let admitted = f.nextClockRead();
-  const slowManifest = slowPost(f.base, '/api/export/manifest', headers, '{', 1);
+  const slowManifest = slowPost(f.base, '/api/export/manifest', headers(), '{', 1);
   await admitted;
   await f.open();
   const lateManifest = await slowManifest.finish('}');
@@ -980,7 +1008,7 @@ test('18. a request admitted before the window is reopened is answered as closed
   // A data request admitted in the old window, finished with an exportId from the new window.
   await f.open();
   admitted = f.nextClockRead();
-  const slowSettings = slowPost(f.base, '/api/export/settings', headers, '{"exportId":"', 38);
+  const slowSettings = slowPost(f.base, '/api/export/settings', headers(), '{"exportId":"', 38);
   await admitted;
   await f.open();
   const { exportId } = await f.manifest(EXT_A);
@@ -1055,7 +1083,7 @@ test('22. malformed JSON and error answers never echo a secret', async t => {
   await f.open();
   const { exportId } = await f.manifest();
   for (const path of EXPORT_PATHS) {
-    for (const raw of raws) assert.equal((await f.call(path, { origin: EXT_A, raw })).status, 400, path);
+    for (const raw of raws) assert.equal((await f.call(path, { origin: EXT_A, raw, auth: `Bearer ${f.code}` })).status, 400, path);
     assert.equal((await f.call(path, { origin: EXT_B, raw: raws[0] })).status, 403, path);
     assert.equal((await f.ext(path, { exportId, after: SECRETS.refresh, limit: SECRETS.access })).status, 400, path);
   }

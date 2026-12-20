@@ -1,7 +1,7 @@
 // Migration export for the new extension. The window, the bound extension origin and the
 // active exportId live only in memory, so a restart closes the window. Nothing here writes
 // to the data directory or logs: the responses carry API keys and sign-in tokens.
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { ServiceError } from '../errors.js';
 import { isObject, keys, validate } from '../validation.js';
 import { customIds, DEFAULT_OLLAMA_BASE_URL, isLocalUrl } from '../llm/index.js';
@@ -81,11 +81,15 @@ export function createExportService({
   let openId = 0;
   let boundOrigin = null;
   let activeExport = null;
+  // The migrate code of this opening. It is not the pairing token: an extension that only holds
+  // the pairing token cannot read the export.
+  let code = null;
 
   function close() {
     expiresAt = null;
     boundOrigin = null;
     activeExport = null;
+    code = null;
   }
 
   // The window, the opening the request was admitted in, and the bound origin. A ticket from an
@@ -123,7 +127,8 @@ export function createExportService({
     close();
     openId++;
     expiresAt = now() + windowMs;
-    return { ok: true, code: store.config.token, expiresAt: new Date(expiresAt).toISOString() };
+    code = randomBytes(32).toString('hex');
+    return { ok: true, code, expiresAt: new Date(expiresAt).toISOString() };
   }
 
   function manifest(origin, ticket, body) {
@@ -181,5 +186,5 @@ export function createExportService({
     return { ok: true };
   }
 
-  return { open, admit, manifest, settings, notes, articles, translations, complete };
+  return { open, admit, currentCode: () => code, manifest, settings, notes, articles, translations, complete };
 }
