@@ -1,5 +1,29 @@
 node_modules/
 artifacts/
 .env
+.env.*
 .DS_Store
 *.log
+
+# Test and coverage output
+test-results/
+playwright-report/
+coverage/
+
+# Editor settings
+.vscode/
+.idea/
+
+# Local tool and agent files
+.superpowers/
+.claude/
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+
+# Internal notes kept out of the public repository
+docs/superpowers/
+docs/PLAN.md
+docs/VALIDATION.md
+docs/REA.md
+experiments/
