@@ -44,11 +44,17 @@ export function extensionOriginGuard(req, res, next) {
   next();
 }
 
-export function bearerAuth(getToken) {
+// A missing or empty secret never matches, so "Bearer null" cannot pass for a closed window.
+export function bearerMatches(header, secret) {
+  if (typeof secret !== 'string' || !secret) return false;
+  const actual = Buffer.from(header || '');
+  const expected = Buffer.from(`Bearer ${secret}`);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+export function bearerAuth(getSecret, message = '请先在管理界面获取配对 token。') {
   return (req, res, next) => {
-    const actual = Buffer.from(req.headers.authorization || '');
-    const expected = Buffer.from(`Bearer ${getToken()}`);
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return res.status(401).json({ error: '请先在管理界面获取配对 token。' });
+    if (!bearerMatches(req.headers.authorization, getSecret())) return res.status(401).json({ error: message });
     next();
   };
 }

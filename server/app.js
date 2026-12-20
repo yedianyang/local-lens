@@ -68,13 +68,15 @@ export function createApp({ dataDir = process.env.LOCAL_LENS_DATA_DIR || join(ho
   app.get('/api/bootstrap', bootstrapGuard, (req, res) => res.json({ token: store.config.token }));
   app.get('/api/oauth/callback', createOAuthCallbackHandler({ oauth }));
 
-  app.use('/api', bearerAuth(() => store.config.token));
+  const pairingAuth = bearerAuth(() => store.config.token);
+  // Before the pairing check: the export reads take the migrate code instead of the pairing token.
+  app.use('/api', createExportRouter({ exportService, pairingAuth }));
+  app.use('/api', pairingAuth);
   app.use('/api', createConfigRouter({ configService }));
   app.use('/api', createLlmRouter({ gateway, translateService, askService, respond }));
   app.use('/api', createNotesRouter({ notesService }));
   app.use('/api', createArticlesRouter({ articlesService, respond }));
   app.use('/api', createOAuthRouter({ oauth }));
-  app.use('/api', createExportRouter({ exportService }));
   app.use('/api', express.json({ limit: '256kb', strict: true }), (req, res) => res.status(404).json({ error: '接口不存在。' }));
   app.use(express.static(resolve(fileURLToPath(new URL('../public', import.meta.url))), { dotfiles: 'deny' }));
   app.use((error, req, res, next) => {
